@@ -1,0 +1,601 @@
+"""Private LAN dashboard served by Granian."""
+
+import hmac
+import json
+import os
+import random
+import secrets
+import sqlite3
+import threading
+import time
+from collections import deque
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from flask import Flask, abort, redirect, render_template, request, session, url_for
+
+from . import library, monitor, settings
+
+app = Flask(__name__)
+# RABBIT runs a single web worker. Restarting it expires all sign-ins.
+app.config.update(
+    MAX_CONTENT_LENGTH=16384,
+    SECRET_KEY=secrets.token_bytes(32),
+    SESSION_COOKIE_NAME="rabbit_session",
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+)
+config = settings.load()
+watch = config["watch"]
+STATE = Path(watch["state_dir"]).resolve()
+LOGS = STATE / watch["log_dir"]
+DASH = STATE / "dashboard"
+REFRESH = max(1, config["dashboard"]["refresh_seconds"])
+PAGE_SIZE = max(1, min(100, config["dashboard"].get("page_size", 10)))
+UP_NEXT = max(1, min(20, config["dashboard"].get("overview_queue_size", 5)))
+RECENT = max(1, min(20, config["dashboard"].get("overview_history_size", 3)))
+USERNAME = os.getenv("WEB_USERNAME") or "admin"
+if ":" in USERNAME or not USERNAME.strip():
+    raise ValueError("WEB_USERNAME must contain a name without a colon.")
+PASSWORD = os.getenv("WEB_PASSWORD", "").encode()
+try:
+    TIMEZONE = ZoneInfo(os.getenv("TZ") or "UTC")
+except (ValueError, ZoneInfoNotFoundError) as exc:
+    raise ValueError("Set TZ to an IANA time zone such as Europe/Paris or UTC.") from exc
+_cache = {}
+_lock = threading.Lock()
+
+
+@app.before_request
+def require_login():
+    if request.endpoint == "static":
+        return
+    if not PASSWORD:
+        abort(503, "Set WEB_PASSWORD before starting the dashboard.")
+    if request.endpoint == "login" or session.get("user") == USERNAME:
+        return
+    if request.endpoint == "home":
+        return redirect(url_for("login", next=request.path))
+    abort(401)
+
+
+def valid_form():
+    token = session.get("csrf")
+    return token and hmac.compare_digest(token.encode(), request.form.get("csrf", "").encode())
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    target = request.args.get("next")
+    if target not in ("/", "/queue", "/history", "/logs"):
+        target = "/"
+    if session.get("user") == USERNAME:
+        return redirect(target, 303)
+    error = None
+    if request.method == "POST":
+        if not valid_form():
+            error = "This form expired. Please sign in again."
+        elif request.form.get("username") == USERNAME and hmac.compare_digest(
+            request.form.get("password", "").encode(), PASSWORD
+        ):
+            session.clear()
+            session.update(user=USERNAME, csrf=secrets.token_urlsafe())
+            return redirect(target, 303)
+        else:
+            error = "Incorrect username or password."
+    session.setdefault("csrf", secrets.token_urlsafe())
+    return render_template("login.html", error=error), 401 if error else 200
+
+
+@app.post("/logout")
+def logout():
+    if not valid_form():
+        abort(403)
+    session.clear()
+    return redirect(url_for("login"), 303)
+
+
+@app.after_request
+def private(response):
+    response.headers.update(
+        {
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        }
+    )
+    return response
+
+
+@app.template_filter("localtime")
+def localtime(value, fmt="%Y-%m-%d · %H:%M %Z"):
+    """Convert stored UTC timestamps only for display, including older log entries."""
+    if not isinstance(value, str):
+        return "—"
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return "—"
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when.astimezone(TIMEZONE).strftime(fmt)
+
+
+@app.template_filter("duration")
+def duration(seconds):
+    seconds = max(0, int(seconds or 0))
+    hours, minutes = divmod(seconds // 60, 60)
+    if hours:
+        return f"{hours}h {minutes:02}m"
+    return f"{minutes}m {seconds % 60:02}s" if minutes else f"{seconds}s"
+
+
+@app.template_filter("size")
+def size(n):
+    if n is None:
+        return "—"
+    if abs(n) < 1e6:
+        return f"{n / 1000:.1f} KB" if abs(n) >= 1000 else f"{n} B"
+    return f"{n / 1e9:.2f} GB" if abs(n) >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
+@app.template_filter("media_path")
+def media_path(path):
+    return library.display_path(path, config["watch"])
+
+
+@app.template_filter("filename")
+def filename(path):
+    return Path(path).name
+
+
+@app.template_filter("profile_name")
+def profile_name(name):
+    return {"live": "VQ", "grain": "Film grain", "anime": "Anime"}.get(name, name)
+
+
+def records(path):
+    with path.open("rb") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError, UnicodeError:
+                continue  # A concurrent append may still be in progress.
+            if isinstance(row, dict) and not row.get("dry_run"):
+                yield row
+
+
+def summaries(paths):
+    """Cache terminal events only. Re-read a day when its log changes."""
+    with _lock:
+        for old in _cache.keys() - set(paths):
+            del _cache[old]
+        jobs = []
+        for path in paths:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if path not in _cache or _cache[path][0] != stamp:
+                rows = []
+                for row in records(path):
+                    state = row.get("event")
+                    if state not in ("done", "review", "failed", "interrupted") or not row.get(
+                        "trace_id"
+                    ):
+                        continue
+                    row["label"] = (
+                        ("Encoded" if row.get("action") == "encode" else "Passthrough")
+                        if state == "done"
+                        else state.title()
+                    )
+                    rows.append(row)
+                _cache[path] = stamp, rows
+            jobs.extend(reversed(_cache[path][1]))
+        return jobs
+
+
+def events(paths, trace=None):
+    rows = deque()
+    for path in paths:
+        day = deque(maxlen=200)
+        for row in records(path):
+            if trace is None or row.get("trace_id") == trace:
+                day.append(row)
+        rows.extendleft(reversed(day))
+        if len(rows) >= 200 or (
+            trace and any(r.get("event") in ("detected", "retry") for r in day)
+        ):
+            break
+    return list(rows)[-200:]
+
+
+def pagination(total, *, size, page=None):
+    pages = max(1, (total + size - 1) // size)
+    if page is None:
+        page = request.args.get("page", 1, type=int)
+    page = max(1, min(pages, page))
+    offset = (page - 1) * size
+    return {
+        "page": page,
+        "pages": pages,
+        "total": total,
+        "offset": offset,
+        "first": offset + 1 if total else 0,
+        "last": min(offset + size, total),
+    }
+
+
+def queue_page(view, online):
+    size = UP_NEXT if view == "overview" else PAGE_SIZE
+    page = 1 if view == "overview" else None
+    database = DASH / "queue.sqlite3"
+    if not online or not database.exists():
+        return [], pagination(0, size=size), None
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        control = (
+            monitor.control_state(db)
+            if db.execute("SELECT 1 FROM pragma_table_info('control') WHERE name='hold'").fetchone()
+            else None
+        )
+        available = " FROM queue WHERE running=0 AND position>=0"
+        total = db.execute("SELECT count(*)" + available).fetchone()[0]
+        pager = pagination(total, size=size, page=page)
+        rows = db.execute(
+            "SELECT *" + available + " ORDER BY position LIMIT ? OFFSET ?", (size, pager["offset"])
+        ).fetchall()
+        return rows, pager, control
+
+
+def live_data(view):
+    try:
+        status = json.loads((DASH / "status.json").read_text())
+    except FileNotFoundError, ValueError:
+        status = {}
+    online = time.time() - status.get("updated", 0) < max(15, REFRESH * 4)
+    current = status.get("current") if online else None
+    paths = sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True) if view != "queue" else []
+    jobs = summaries(paths) if view not in ("logs", "queue") else []
+    return online, current, jobs, paths
+
+
+def history_page(jobs, selected, masked):
+    query = request.args.get("q", "").strip().casefold()
+    outcome = request.args.get("outcome")
+
+    def display_name(job):
+        if masked:
+            return video_label(job.get("job_id") or job["trace_id"])
+        return f"{media_path(job['source'])} {media_path(job.get('destination')) or ''}"
+
+    if query or outcome:
+        jobs = [
+            job
+            for job in jobs
+            if (not outcome or job["label"] == outcome)
+            and (not query or query in display_name(job).casefold())
+        ]
+    # Opening a specific job from Overview should also reveal its row.
+    page = None
+    if selected:
+        for index, job in enumerate(jobs):
+            if job["trace_id"] == selected:
+                page = index // PAGE_SIZE + 1
+                break
+    pager = pagination(len(jobs), size=PAGE_SIZE, page=page)
+    return jobs[pager["offset"] : pager["last"]], pager
+
+
+def video_label(job_id):
+    """Build a repeatable fictional filename without using any part of the real path."""
+    rng = random.Random(job_id)
+    subject = rng.choice(
+        (
+            "Otters",
+            "Puffins",
+            "Foxes",
+            "Rabbits",
+            "Herons",
+            "Seals",
+            "Cats",
+            "Dogs",
+            "Kingfishers",
+            "Sandpipers",
+            "Pelicans",
+            "Penguins",
+            "Eagles",
+            "Turtles",
+        )
+    )
+    scene = rng.choice(
+        (
+            "at Low Tide",
+            "in the Mist",
+            "by the Lighthouse",
+            "After Dark",
+            "at Sunrise",
+            "in the Rain",
+            "on the Shore",
+            "at Dusk",
+            "in the Wild",
+            "by the Bay",
+        )
+    )
+    city = rng.choice(
+        (
+            "Lisbon",
+            "Kyoto",
+            "Naples",
+            "Sydney",
+            "Oslo",
+            "Porto",
+            "Hanoi",
+            "Seoul",
+            "Dublin",
+            "Taipei",
+            "Vancouver",
+            "Marrakesh",
+            "Istanbul",
+            "Melbourne",
+        )
+    )
+    series = rng.choice(("Night Markets", "City Walks", "Street Food", "Postcards", "Local Trains"))
+    time_of_day = rng.choice(("at Dawn", "by Night", "in Spring", "in Winter", "After Dark"))
+    title = rng.choice(
+        (
+            f"{subject} {scene} ({rng.randint(1995, 2025)})",
+            f"{series} S{rng.randint(1, 6):02}E{rng.randint(1, 16):02} - {city}",
+            f"{city} {time_of_day} ({rng.randint(1995, 2025)})",
+        )
+    )
+    return title + rng.choice((".mkv", ".mp4", ".mov"))
+
+
+def masked_job(job):
+    label = video_label(job.get("job_id") or job["trace_id"])
+    return dict(job, source=label, destination=None, reason=None, error=None)
+
+
+def masked_event(row, job_ids):
+    # Free text, commands, exceptions and nested fields can all contain private paths.
+    safe = {k: row[k] for k in ("timestamp", "level", "event", "stage") if k in row}
+    for field in (
+        "seconds",
+        "elapsed_seconds",
+        "input_bytes",
+        "output_bytes",
+        "saved_bytes",
+        "predicted_video_kbps",
+        "output_video_kbps",
+        "max_video_kbps",
+        "crf",
+        "sample_vmaf",
+        "target_vmaf",
+        "sample_index",
+        "sample_count",
+        "quiet_seconds",
+        "attempt",
+        "returncode",
+    ):
+        if type(row.get(field)) in (int, float):
+            safe[field] = row[field]
+    title = row.get("event", "log").replace("_", " ").capitalize()
+    parts = [title]
+    trace = row.get("trace_id")
+    if key := row.get("job_id") or job_ids.get(trace) or trace:
+        parts.insert(0, video_label(key))
+    if row.get("stage"):
+        parts.append("Passthrough" if row["stage"] == "copy" else row["stage"].replace("_", " "))
+    if "crf" in safe:
+        parts.append(f"CRF {safe['crf']}")
+    if "sample_index" in safe and "sample_count" in safe:
+        parts.append(f"Sample {safe['sample_index']}/{safe['sample_count']}")
+    if "sample_vmaf" in safe:
+        parts.append(f"VMAF {safe['sample_vmaf']:.2f}")
+    if "quiet_seconds" in safe:
+        parts.append(f"No update for {duration(safe['quiet_seconds'])}")
+    safe["message"] = " · ".join(parts)
+    return safe
+
+
+@app.get("/logs")
+@app.get("/history")
+@app.get("/queue")
+@app.get("/")
+def home():
+    return render_template(
+        "index.html",
+        refresh=REFRESH,
+        default_output=library.default_output(config["watch"]),
+        demo="RABBIT_DEMO_DIR" in os.environ,
+        profiles=config["profiles"],
+    )
+
+
+@app.get("/panel")
+def panel():
+    view = request.args.get("view", "overview")
+    if view not in ("overview", "queue", "history", "logs", "detail"):
+        abort(404)
+    selected = request.args.get("job")
+    masked = request.args.get("live") != "1"
+    online, current, jobs, paths = live_data(view)
+    queue = pager = control = None
+    if view in ("overview", "queue"):
+        queue, pager, control = queue_page(view, online)
+        if control in ("idle", "paused"):
+            current = None
+        jobs = jobs[:RECENT]
+    elif view == "history":
+        jobs, pager = history_page(jobs, selected, masked)
+        if not selected and jobs:
+            selected = jobs[0]["trace_id"]
+    rows = events(paths, selected) if selected or view == "logs" else []
+    job = next((r for r in jobs if r["trace_id"] == selected), None)
+    if masked:
+        if current:
+            current = masked_job(current)
+        if queue:
+            queue = [dict(q, name=video_label(q["id"]), destination=None) for q in queue]
+        if view in ("overview", "history"):
+            jobs = [masked_job(j) for j in jobs]
+        if job:
+            job = masked_job(job)
+        # Detection events can precede assignment of a permanent job ID.
+        job_ids = {
+            r["trace_id"]: r["job_id"] for r in rows if r.get("trace_id") and r.get("job_id")
+        }
+        rows = [masked_event(row, job_ids) for row in rows]
+    stages = {}
+    for row in rows:
+        if row.get("event") == "command_exit" and row.get("stage"):
+            key = "passthrough" if row["stage"] == "copy" else row["stage"]
+            stages[key] = stages.get(key, 0) + row["seconds"]
+    search = current.get("search") if current and current.get("stage") == "search" else None
+    elapsed = percent = eta = None
+    if current:
+        elapsed = (
+            current.get("suspended_at", time.time())
+            - current["started"]
+            - current.get("paused_seconds", 0)
+        )
+    if current and current.get("stage") in ("encode", "copy") and current.get("duration_seconds"):
+        total = current["duration_seconds"]
+        done = current.get("out_seconds", 0)
+        percent = min(100, int(100 * done / total))
+        try:
+            eta = (total - done) / float(current["speed"].rstrip("x"))
+        except KeyError, ValueError, AttributeError, ZeroDivisionError:
+            pass
+    return render_template(
+        "panel.html",
+        view=view,
+        default_output=library.default_output(config["watch"]),
+        demo="RABBIT_DEMO_DIR" in os.environ,
+        timezone=TIMEZONE.key,
+        masked=masked,
+        online=online,
+        current=current,
+        queue=queue,
+        jobs=jobs,
+        pager=pager,
+        control=control,
+        inspecting_live=bool(current and current.get("trace_id") == selected),
+        job=job,
+        rows=rows,
+        stages=stages,
+        percent=percent,
+        eta=eta,
+        elapsed=elapsed,
+        search=search,
+        search_age=time.time() - search["updated"] if search else None,
+    )
+
+
+@app.post("/control")
+def queue_control():
+    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
+        abort(403)
+    data = request.get_json()
+    if not isinstance(data, dict) or not isinstance(data.get("trace", ""), str):
+        abort(400)
+    action = data.get("action")
+    try:
+        result = monitor.request_control(DASH / "queue.sqlite3", action, data.get("trace"))
+    except ValueError as exc:
+        return str(exc), 409
+    except sqlite3.Error:
+        app.logger.exception("Queue control failed")
+        return "Cannot reach the worker queue.", 503
+    app.logger.info("Queue action %s, state %s", action, result)
+    return {"state": result}
+
+
+@app.post("/library")
+def import_folder():
+    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
+        abort(403)
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400)
+    if "RABBIT_DEMO_DIR" in os.environ and (
+        data.get("action") != "browse_output" or STATE != Path(os.environ["RABBIT_DEMO_DIR"])
+    ):
+        abort(403)
+    try:
+        result = library.plan(config, STATE, data)
+        if data["action"] == "add":
+            app.logger.info("Queued %d files from %r", result["count"], data["folder"])
+        return result
+    except ValueError as exc:
+        return {"error": str(exc)}, 409
+    except OSError, sqlite3.Error:
+        app.logger.exception("Cannot scan library or access queue")
+        return {"error": "Check the library mount, folder permissions and worker status."}, 503
+
+
+@app.post("/destination")
+def destination():
+    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
+        abort(403)
+    data = request.get_json()
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(k), str) for k in ("id", "path", "previous")
+    ):
+        abort(400)
+    profile = data.get("profile", "")
+    previous_profile = data.get("previousProfile", "")
+    if not isinstance(profile, str) or not isinstance(previous_profile, str):
+        abort(400)
+    if profile and profile not in config["profiles"]:
+        abort(400)
+    previous_base = data.get("previousBase")
+    if previous_base is not None and not isinstance(previous_base, str):
+        abort(400)
+    try:
+        path, base = data["path"], None
+        if path.startswith("/") or previous_base is not None:
+            if not path.startswith(("/library/", "/output/")):
+                raise ValueError("Choose a destination inside a mounted folder.")
+            base, path = library.Library(config["watch"]).destination(path)
+        monitor.edit(
+            DASH / "queue.sqlite3",
+            data["id"],
+            path,
+            data["previous"],
+            base=base,
+            previous_base=previous_base,
+            default=library.default_output(config["watch"]),
+            profile=profile,
+            previous_profile=previous_profile,
+        )
+    except ValueError as exc:
+        return str(exc), 409
+    except OSError, sqlite3.Error:
+        app.logger.exception("Cannot update the output path")
+        return "Check the mounted folders and permissions.", 409
+    app.logger.info("Edited queued job %s, profile %s", data["id"], profile or "default")
+    return "", 204
+
+
+def serve(target, address, *, factory=False):
+    from granian import Granian
+    from granian.constants import Interfaces
+
+    Granian(
+        target,
+        interface=Interfaces.WSGI,
+        websockets=False,
+        address=address,
+        port=8080,
+        blocking_threads=4,
+        factory=factory,
+    ).serve()
+
+
+if __name__ == "__main__":
+    if not PASSWORD:
+        raise SystemExit("Set WEB_PASSWORD before starting the dashboard.")
+    serve("rabbit.web:app", "0.0.0.0")

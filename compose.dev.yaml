@@ -1,0 +1,14 @@
+# Use with compose.yaml to test local edits without rebuilding the image.
+services:
+  rabbit:
+    image: rabbit:dev
+    build: .
+    volumes:
+      - ./rabbit:/app/rabbit:ro
+      - ./config.toml:/app/config.toml:ro
+      - type: bind
+        source: ./config.local.toml
+        target: /app/config.local.toml
+        read_only: true
+        bind:
+          create_host_path: false

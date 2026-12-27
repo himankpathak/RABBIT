@@ -1,0 +1,113 @@
+# RABBIT defaults. Put your changes in config.local.toml and restart RABBIT.
+# See docs/configuration.md for examples. RABBIT logs these values at startup.
+
+[watch]
+# These paths are inside Docker. Set the host paths in .env or Compose.
+watch_dir = "/library"  # Library root. The dashboard scans only the folders you select.
+recursive = false       # CLI --once only. Dashboard imports choose recursion and layout separately.
+output_dir = "/output"  # Optional mount. Without it, results default to /library/output.
+error_dir = "/errors"   # Reports for failed imports. Set to "" to disable reports.
+state_dir = "/state"    # Keep this folder between runs. It holds the queue, job records and sample cache.
+settle_time = 30        # Wait before processing. Changed files require a new scan.
+poll_interval = 2       # Seconds between queue checks when idle.
+log_level = "INFO"      # Use "DEBUG" to include raw metadata and tool diagnostics.
+log_dir = "logs"        # Use a path relative to state_dir or an absolute path.
+log_retention_days = 90 # Keep this many days of logs, including today in UTC (1–36500).
+retry_seconds = 1800    # Wait at least this many seconds before retrying a failed job.
+max_attempts = 3        # Count the first attempt and all retries. Files that need review skip retries.
+# Use lowercase extensions with a leading dot. RABBIT also matches uppercase filenames.
+extensions = [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".mpg", ".mpeg"]
+
+# Each entry maps a folder directly under watch_dir to a profile.
+# The default profile for an import follows the first folder under the library root.
+# A profile chosen during import or in Edit job takes priority over folder rules.
+[watch.folders]
+grain = "grain"
+anime = "anime"
+
+[media]
+# Leave empty to skip metadata cleanup. List lowercase tag names to remove from
+# the MP4, its streams and chapters on both encodes and stream copies.
+remove_tags = []
+probe_timeout = 60               # Limit each metadata or grain probe to this many seconds.
+duration_tolerance_seconds = 2.0 # Flag the MP4 if its duration differs by more than this many seconds.
+verify_decode = true             # Decode the full video and audio to catch errors. This takes extra CPU time.
+packet_scan = false              # Set true to read all video packets when the bitrate is missing.
+# If the video size is unknown, RABBIT estimates how much space the other tracks need.
+unknown_track_reserve_percent = 25 # Reserve at least this % of the input size if a copied track lacks a bitrate.
+overhead_percent = 1               # Allow this % of the input size for the MP4 container.
+
+[encode]
+enabled = true              # Set false to skip AV1 encoding and copy compatible SDR streams.
+codecs = ["h264", "hevc"]   # Use FFprobe codec names. RABBIT copies other compatible video formats.
+# Set true to scale eligible 4K encodes to 1920 pixels on the long edge and keep the aspect ratio.
+# The source must be 3840–4096 pixels on the long edge and at most 2160 on the short edge.
+# A stream copy always keeps the original size and bit depth.
+downscale_4k_to_1080p = false
+# SVT-AV1-HDR presets control encoding speed. Lower numbers take longer.
+# https://github.com/juliobbv-p/SVT-AV1-HDR#quick-overview
+preset = 4
+pixel_format = "yuv420p10le" # Use "yuv420p10le" for 10-bit AV1 or "yuv420p" for 8-bit. Both use 4:2:0.
+tune = 0                     # Use the SVT-AV1-HDR visual quality tune.
+# By default, RABBIT follows ab-av1. Uncomment to set the keyframe interval in frames.
+# keyint = 240
+
+# ab-av1 tests short clips to find a CRF (quality setting) for each video.
+sample_every = "10m"        # Aim for one sample per 10 minutes of video.
+min_samples = 4             # Aim for at least this many samples. Short clips can use the entire video.
+sample_duration = "15s"     # Set the length of each sample. Longer samples take more CPU time.
+max_encoded_percent = 100   # Limit sample size as a % of the source. Use 95 to require 5% savings.
+min_savings = 20            # Require this % savings on the whole file, both predicted and actual (0–100).
+max_video_kbps = 0          # SVT capped CRF for VMAF samples and AV1 encodes. 0 disables the cap.
+baseline_vmaf = 95          # Target this mean VMAF score on the first search. Higher means a closer match.
+profile = "live"            # Choose "live", "anime" or "grain" for files without a folder or CLI override.
+quality = "unknown"         # Only "clean" allows a lower target. "degraded" also turns off suggestions.
+
+# List pairs of [minimum predicted savings %, suggested VMAF], highest savings first.
+# The first matching pair applies, subject to the profile limits below.
+candidates = [[60, 93], [40, 94]]
+min_extra_savings = 2       # Require this many extra percentage points of savings to accept a lower target.
+
+# These limits apply only to VMAF suggestions. They use the original dimensions before scaling.
+min_height = 1080           # Minimum source height in pixels, inclusive.
+max_height = 1080           # Maximum source height in pixels, inclusive.
+max_width = 1920            # Maximum source width in pixels, inclusive.
+
+# Grain detection applies to eligible live-action videos without a folder or CLI override.
+# Motion and camera noise can look like grain. Compare the hints with your clips before using "auto".
+[grain_detection]
+mode = "suggest"             # "off" skips detection, "suggest" logs hints and "auto" can select the grain profile.
+positions = [0.2, 0.5, 0.8] # Compare consecutive frames at these fractions of the video. Use unique values between 0 and 1.
+min_seconds = 30             # Skip videos shorter than this many seconds.
+min_hits = 2                 # Require this many samples to agree on a profile.
+threshold = 2.5              # Count a sample as grain at or above this median change in 8-bit brightness.
+max_range = 24               # Skip 8×8 blocks with a wider range of brightness values.
+max_drift = 1.5              # Skip blocks if their mean brightness changes by more than this between frames.
+min_blocks = 100             # Require this many usable blocks for a sample to count.
+
+# Each codec row is [low kbps, high kbps, minimum VMAF below, between, above].
+# Both boundaries count as "between". Use the video bitrate alone, without audio.
+# These limits only apply to lower targets. An unknown bitrate keeps the baseline.
+# Each profile can also override the preset and tune from [encode].
+[profiles.live]
+auto_lower = false # Set true to test a lower target when quality = "clean". Otherwise only log suggestions.
+h264 = [2000, 5000, 95, 95, 93] # H.264 can go below 95 only above 5000 kbps.
+hevc = [2000, 5000, 95, 95, 93] # H.265 uses its own limits.
+
+[profiles.anime]
+auto_lower = false # Keep the baseline for animation.
+h264 = [2000, 5000, 95, 95, 95]
+hevc = [2000, 5000, 95, 95, 95]
+
+[profiles.grain]
+auto_lower = false # Keep the baseline for grainy footage.
+preset = 2          # Override the preset in [encode] for grainy footage.
+tune = 6            # Use the SVT-AV1-HDR Film Grain tune.
+h264 = [2000, 5000, 95, 95, 95]
+hevc = [2000, 5000, 95, 95, 95]
+
+[dashboard]
+refresh_seconds = 5       # Seconds between worker status updates and dashboard refreshes.
+page_size = 10            # Show this many rows per page in Queue and History (1–100).
+overview_queue_size = 5   # Show this many upcoming files on Overview (1–20).
+overview_history_size = 3 # Show this many recent results on Overview (1–20).

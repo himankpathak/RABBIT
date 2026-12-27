@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+{% include 'head.html' %}
+<title>Sign in · RABBIT</title>
+</head>
+<body class="login">
+<main>
+  <h1 class="brand">RABBIT</h1>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <label for="username">Username</label>
+    <input class="input" id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" value="{{ request.form.get('username', '') }}" required>
+    <label for="password">Password</label>
+    <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    <button type="submit" class="btn">Sign in</button>
+  </form>
+</main>
+</body>
+</html>

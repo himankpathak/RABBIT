@@ -1,0 +1,9 @@
+*
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!rabbit/
+**/__pycache__/
+**/*.pyc
+!config.toml
+!pyproject.toml
+!uv.lock

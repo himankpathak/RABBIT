@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+{% include 'head.html' %}
+<title>RABBIT · AV1 video encoder</title>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-refresh="{{ refresh }}">
+{% include 'icons.html' %}
+<header><div class="wrap top">
+<a class="brand" href="/" aria-label="RABBIT overview">
+  RABBIT
+</a>
+<nav aria-label="Pages">
+  <a href="/" data-view="overview">Overview</a>
+  <a href="/queue" data-view="queue">Queue</a>
+  <a href="/history" data-view="history">History</a>
+  <a href="/logs" data-view="logs">Logs</a>
+</nav>
+<div class="actions">
+  <span id="status"></span>
+  <button id="theme" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Toggle theme"><svg class="icon"><use href="#moon"/></svg></button>
+  <button id="privacy" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Show filenames"><svg class="icon"><use href="#hidden"/></svg></button>
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <button type="submit" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Sign out" title="Sign out"><svg class="icon"><use href="#logout"/></svg></button>
+  </form>
+</div>
+</div></header>
+<main class="wrap">
+  <p id="notice" role="alert"></p>
+  <div id="panel"></div>
+  <noscript>Enable JavaScript to use the dashboard.</noscript>
+</main>
+<dialog id="importer" aria-labelledby="import-title">
+  <div class="heading"><h2 id="import-title">Add folder</h2><button id="import-close" class="close-dialog" aria-label="Close add folder">×</button></div>
+  <p class="hint">Scan this folder once. Your originals stay in the library.</p>
+  <form id="import-options" autocomplete="off">
+    {% for kind in ['input', 'output'] %}
+    {% if kind == 'output' %}
+    <label class="include"><input id="beside" type="checkbox"> Save in an output folder inside the input folder</label>
+    <p class="hint" id="beside-path" hidden></p>
+    {% endif %}
+    <div id="{{ kind }}-field">
+      <label for="{{ kind }}-path">{{ kind|capitalize }} folder</label>
+      <div class="folder-path">
+        <input class="input" id="{{ kind }}-path" spellcheck="false" required
+          {% if kind == 'input' %}placeholder="Choose a folder in /library" maxlength="4096"
+          {% else %}value="{{ default_output }}" maxlength="1808"{% endif %}>
+        <button type="button" class="btn" data-variant="outline" data-browse="{{ kind }}"
+          aria-label="Browse {{ kind }} folders" aria-haspopup="dialog" aria-controls="folder-picker">Browse…</button>
+      </div>
+    </div>
+    {% endfor %}
+    <label class="include"><input id="recursive" type="checkbox" checked> Include subfolders</label>
+    <div class="import-grid">
+      <div><label for="layout">Output layout</label>
+        <select class="select" id="layout">
+          <option value="mirror">Keep subfolders</option>
+          <option value="flat">Flat</option>
+        </select>
+      </div>
+      <div><label for="import-profile">Encoding profile</label>
+        <select class="select" id="import-profile">
+          <option value="">Default</option>
+          {% for name in profiles %}<option value="{{ name }}">{{ name|profile_name }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <p class="hint" id="layout-hint"></p>
+    <div id="import-summary" role="status"></div>
+    <div class="tools">
+      <button type="submit" class="btn" id="import-submit" disabled>Preview scan</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="folder-picker" aria-labelledby="picker-title">
+  <div class="heading">
+    <h2 id="picker-title">Choose folder</h2>
+    <button id="picker-close" class="close-dialog" aria-label="Close folder picker">×</button>
+  </div>
+  {% if default_output == '/output' %}
+  <div id="picker-roots" role="group" aria-label="Output location" hidden>
+    <button data-mount="/library">Library</button>
+    <button data-mount="/output">Output</button>
+  </div>
+  {% endif %}
+  <div id="crumbs" class="crumbs" aria-label="Current folder"></div>
+  <div id="folders" class="list folders"></div>
+  <p id="folder-info" class="hint" role="status"></p>
+  <div class="tools"><button id="use-folder" class="btn">Use this folder</button></div>
+</dialog>
+<dialog id="editor" aria-labelledby="edit-title">
+  <form autocomplete="off">
+    <div class="heading"><h2 id="edit-title">Edit job</h2><button type="button" id="edit-close" class="close-dialog" aria-label="Close edit job">×</button></div>
+    <strong id="source"></strong>
+    <small id="source-path"></small>
+    <label for="profile">Encoding profile</label>
+    <select class="select" id="profile">
+      <option value="">Default</option>
+      {% for name in profiles %}<option value="{{ name }}">{{ name|profile_name }}</option>{% endfor %}
+    </select>
+    <p class="hint">Default follows your folder and grain detection settings.</p>
+    <label for="destination">Output path</label>
+    <div class="folder-path">
+      <input class="input" id="destination" required spellcheck="false" maxlength="2048">
+      <button type="button" class="btn" data-variant="outline" data-browse="edit" aria-label="Browse destination folders" aria-haspopup="dialog" aria-controls="folder-picker">Browse…</button>
+    </div>
+    <p class="hint">Choose a folder or edit the full path, including the .mp4 filename. You can edit a job until it starts.</p>
+    <p id="invalid" role="alert"></p>
+    <div class="tools">
+      <button type="button" class="btn" data-variant="outline" id="cancel">Cancel</button>
+      <button type="submit" class="btn">Save changes</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

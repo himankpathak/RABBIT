@@ -1,0 +1,152 @@
+"""Shared startup settings for the RABBIT worker and dashboard."""
+
+import logging
+import math
+import os
+import tomllib
+from pathlib import Path
+
+DEFAULTS = Path(__file__).resolve().parents[1] / "config.toml"
+LOCAL = "config.local.toml"
+EXAMPLE = DEFAULTS.with_name("config.local.example.toml")
+
+
+def _merge(base, overrides, section=""):
+    """Merge tables recursively. Lists are replaced as a unit."""
+    for name, value in overrides.items():
+        key = f"{section}.{name}" if section else name
+        if name in base:
+            expected = type(base[name])
+        elif section == "watch.folders":
+            expected = str  # Folder names are user-defined.
+        elif key == "encode.keyint" or (
+            section.startswith("profiles.") and name in ("preset", "tune")
+        ):
+            expected = int
+        else:
+            raise ValueError(f"Unknown setting in config.local.toml: {key}")
+
+        if type(value) is not expected and not (
+            expected is float and type(value) is int
+        ):
+            raise ValueError(
+                f"Invalid setting in config.local.toml: {key} expects {expected.__name__}"
+            )
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number")
+        if isinstance(value, str) and "\0" in value:
+            raise ValueError(f"{key} cannot contain a null character")
+        if expected is dict:
+            _merge(base[name], value, key)
+        else:
+            base[name] = value
+
+
+def load(path=None):
+    """An explicit --config selects a standalone file, isolated from local overrides."""
+    with (path or DEFAULTS).open("rb") as stream:
+        config = tomllib.load(stream)
+    if path is None:
+        local = DEFAULTS.with_name("config.local.toml")
+        try:
+            with local.open("rb") as stream:
+                _merge(config, tomllib.load(stream))
+        except FileNotFoundError:
+            pass
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"Invalid {local.name}: {exc}") from exc
+
+    watch = config["watch"]
+    watch.setdefault("log_dir", "logs")
+    watch.setdefault("log_retention_days", 90)
+    watch.setdefault("error_dir", "/errors")
+    for key, value in watch.items():
+        if key.upper() in os.environ and type(value) in (int, str):
+            watch[key] = type(value)(os.environ[key.upper()])
+    # A separate output mount takes precedence over the library's output folder.
+    if watch["output_dir"] == "/output" and not Path("/output").exists():
+        watch["output_dir"] = str(Path(watch["watch_dir"]) / "output")
+    return config
+
+
+def validate(config):
+    """Use the same checks at worker startup and before accepting an upload."""
+    w, e = config["watch"], config["encode"]
+    if not isinstance(e.setdefault("downscale_4k_to_1080p", False), bool):
+        raise TypeError("downscale_4k_to_1080p must be true or false")
+    if e["pixel_format"] not in ("yuv420p", "yuv420p10le"):
+        raise ValueError(
+            "encode.pixel_format must be yuv420p (8-bit) or yuv420p10le (10-bit)"
+        )
+    if not isinstance(w.setdefault("recursive", False), bool):
+        raise TypeError("watch.recursive must be true or false")
+    for folder, name in w.get("folders", {}).items():
+        if (
+            not folder
+            or "\0" in folder
+            or folder.startswith(".")
+            or "/" in folder
+            or "\\" in folder
+            or name not in config["profiles"]
+        ):
+            raise ValueError("Invalid profile folder mapping")
+    if "keyint" in e and (type(e["keyint"]) is not int or e["keyint"] < 1):
+        raise ValueError("keyint must be a positive frame count or omitted")
+    detection = config.get("grain_detection", {})
+    mode = detection.get("mode", "off")
+    if mode not in ("off", "suggest", "auto"):
+        raise ValueError("Unknown grain detection mode")
+    if mode != "off":
+        positions = detection["positions"]
+        if (
+            not 1 <= detection["min_hits"] <= len(positions)
+            or not all(type(f) in (float, int) and 0 < f < 1 for f in positions)
+            or len(set(positions)) != len(positions)
+            or detection["min_blocks"] < 1
+            or detection["threshold"] <= 0
+            or (mode == "auto" and "grain" not in config["profiles"])
+        ):
+            raise ValueError("Invalid grain detection settings")
+    if e["profile"] not in config["profiles"] or e["quality"] not in (
+        "unknown",
+        "clean",
+        "degraded",
+    ):
+        raise ValueError("Invalid profile or quality")
+    if (
+        w["settle_time"] < 0
+        or min(w["poll_interval"], w["max_attempts"], w["retry_seconds"]) <= 0
+    ):
+        raise ValueError("Invalid watch settings")
+    if not 0 <= e["min_savings"] <= 100 or not 0 < e["baseline_vmaf"] <= 100:
+        raise ValueError("Invalid savings or VMAF threshold")
+    limit = e.get("max_video_kbps", 0)
+    if type(limit) is not int or not 0 <= limit <= 100_000:
+        raise ValueError("max_video_kbps must be an integer from 0 to 100000")
+    if e["min_samples"] < 1 or e["max_encoded_percent"] <= 0:
+        raise ValueError("min_samples and max_encoded_percent must be positive")
+    if not 1 <= w["log_retention_days"] <= 36500:
+        raise ValueError("log_retention_days must be between 1 and 36500")
+    if w["log_level"].upper() not in logging.getLevelNamesMapping():
+        raise ValueError("Invalid log_level")
+    for key, values in (
+        ("extensions", w["extensions"]),
+        ("codecs", e["codecs"]),
+        ("remove_tags", config["media"]["remove_tags"]),
+    ):
+        if not all(isinstance(v, str) and v and "\0" not in v for v in values):
+            raise ValueError(f"{key} must contain nonempty strings")
+    if not all(
+        isinstance(row, list)
+        and len(row) == 2
+        and all(type(n) in (int, float) and 0 <= n <= 100 for n in row)
+        for row in e["candidates"]
+    ):
+        raise ValueError("Each candidate needs a savings percentage and a VMAF score")
+    for profile in config["profiles"].values():
+        for codec in ("h264", "hevc"):
+            row = profile[codec]
+            if len(row) != 5 or not all(
+                type(n) in (float, int) and math.isfinite(n) for n in row
+            ):
+                raise ValueError(f"Expected five numbers in the {codec} profile limits")

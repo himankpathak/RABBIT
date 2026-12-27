@@ -1,0 +1,339 @@
+"""Sample with ab-av1 and decide whether a full encode is worthwhile."""
+
+import json
+import logging
+import math
+import re
+import time
+
+from . import grain, history, media, monitor
+from .history import event as log_event
+from .history import stage
+
+log = logging.getLogger(__name__)
+
+
+class SearchProgress:
+    """Sample counts are per CRF. The search chooses how many CRFs to try."""
+
+    def __init__(self, target):
+        self.fields = {"target": target, "attempt": 1, "phase": "Preparing samples"}
+        self.publish()
+
+    def publish(self, **fields):
+        self.fields.update(fields, updated=time.time())
+        monitor.update(search=self.fields.copy())
+
+    def __call__(self, stream, line):
+        if stream is None:
+            age = max(0, int(time.time() - self.fields["updated"]))
+            log_event(
+                "search_wait",
+                "ab-av1 still running. No progress update for %ds",
+                age,
+                quiet_seconds=age,
+            )
+            return
+        if stream == "stdout":
+            try:
+                result = json.loads(line)
+            except ValueError:
+                return  # parse_search checks the complete protocol after exit.
+            if isinstance(result, dict) and result.get("type") == "sample-encode-done":
+                crf, mean = result.get("crf"), result.get("vmaf")
+                log_event(
+                    "sample",
+                    "CRF %s · mean VMAF %s%s",
+                    crf,
+                    mean,
+                    " (cached)" if result.get("from_cache") else "",
+                    sample=result,
+                    crf=crf,
+                    sample_vmaf=mean,
+                )
+                self.publish(mean=mean, mean_crf=crf)
+            return
+
+        # Verbose output adds per-clip milestones. Only publish numeric fields,
+        # since the raw diagnostics include paths to the video and samples.
+        if "ab_av1::vmaf] vmaf " in line and self.fields.get("sample"):
+            self.publish(phase="Scoring")
+            return
+        match = re.search(
+            r"\] (encoding )?sample (\d+)/(\d+) crf (\d+(?:\.\d+)?)(?: VMAF (\d+(?:\.\d+)?))?", line
+        )
+        if not match:
+            return
+        encoding, index, total, crf, score = match.groups()
+        index, total, crf = int(index), int(total), float(crf)
+        if self.fields.get("crf", crf) != crf:
+            self.fields["attempt"] += 1
+        phase = "Encoding" if encoding else "Scored"
+        self.publish(
+            phase=phase,
+            crf=crf,
+            sample=index,
+            total=total,
+            completed=index - 1 if encoding else index,
+        )
+        log_event(
+            "search_progress",
+            "CRF %s · %s sample %s/%s%s",
+            crf,
+            phase,
+            index,
+            total,
+            f" · VMAF {score}" if score else "",
+            crf=crf,
+            sample_index=index,
+            sample_count=total,
+            sample_vmaf=float(score) if score else None,
+        )
+
+
+def parse_search(result):
+    final = None
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event["type"] in ("crf-search-done", "crf-search-error"):
+            final = event
+    if result.returncode and final and final["type"] == "crf-search-error":
+        return None
+    if result.returncode or not final or final["type"] != "crf-search-done":
+        raise RuntimeError(f"ab-av1 search failed: {result.stderr[-1500:]}")
+    for field in ("crf", "vmaf", "predicted_encode_size", "predicted_encode_seconds"):
+        if not math.isfinite(final[field]) or final[field] < 0:
+            raise ValueError(f"Invalid search result for {field}")
+    if not final["predicted_encode_size"]:
+        raise ValueError("Empty size prediction")
+    return final
+
+
+def search(path, e, target, temp, scale=None):
+    cmd = [
+        "ab-av1",
+        "crf-search",
+        "-i",
+        path,
+        "--encoder",
+        "libsvtav1",
+        "--preset",
+        str(e["preset"]),
+        "--pix-format",
+        e["pixel_format"],
+        "--min-vmaf",
+        str(target),
+        "--max-encoded-percent",
+        str(e["max_encoded_percent"]),
+        "--sample-every",
+        e["sample_every"],
+        "--min-samples",
+        str(e["min_samples"]),
+        "--sample-duration",
+        e["sample_duration"],
+        "--stdout-format",
+        "json",
+        "--temp-dir",
+        temp,
+    ]
+    if "keyint" in e:
+        cmd += ["--keyint", str(e["keyint"]), "--scd", "true"]
+    for param in media.svt_params(e):
+        cmd += ["--svt", param]
+    if scale:
+        # ab-av1 also applies --vfilter to the reference used to calculate VMAF.
+        cmd += ["--vfilter", scale.filter]
+    cmd.append("-v")
+    stage("search")
+    limit = e.get("max_video_kbps", 0)
+    log_event(
+        "search",
+        "Searching VMAF %s%s",
+        target,
+        f" with a {limit} kbps video cap" if limit else "",
+        target_vmaf=target,
+        max_video_kbps=limit,
+    )
+    result = media.execute(cmd, progress=SearchProgress(target))
+    try:
+        return parse_search(result)
+    except ValueError, KeyError, TypeError, RuntimeError:
+        log_event(
+            "search_error",
+            "Invalid or failed search",
+            level=logging.ERROR,
+            stdout=result.stdout,
+            stderr=result.stderr,
+        )
+        raise
+
+
+def candidate(e, profile, v, kbps, savings):
+    base = e["baseline_vmaf"]
+    if (
+        not kbps
+        or e["quality"] == "degraded"
+        or v["codec_name"] not in profile
+        or not e["min_height"] <= v["height"] <= e["max_height"]
+        or v["width"] > e["max_width"]
+    ):
+        return base
+    low, high, a, b, c = profile[v["codec_name"]]
+    floor = a if kbps < low else b if kbps <= high else c
+    proposed = next((score for threshold, score in e["candidates"] if savings >= threshold), base)
+    return min(base, max(floor, proposed))
+
+
+def estimate(result, retained, total, target):
+    size = result["predicted_encode_size"] + retained
+    savings = (total - size) * 100 / total
+    gb = (total - size) / 1e9
+    seconds = result["predicted_encode_seconds"]
+    log.info(
+        "Target %s mean %.2f CRF %s projected %.4f GB saved %.4f GB (%.2f%%) time %.1fs GB/hour %s",
+        target,
+        result["vmaf"],
+        result["crf"],
+        size / 1e9,
+        gb,
+        savings,
+        seconds,
+        round(gb * 3600 / seconds, 3) if seconds else "unknown",
+    )
+    return savings
+
+
+def can_encode(v, e):
+    return (
+        e["enabled"]
+        and v["codec_name"] in e["codecs"]
+        and v.get("field_order") in (None, "unknown", "progressive")
+        and v.get("pix_fmt") in ("yuv420p", "yuv420p10le")
+    )
+
+
+def grain_skip_reason(info, config, preview):
+    detection = config.get("grain_detection", {})
+    if detection.get("mode", "off") == "off":
+        return "grain detection is off"
+    if config.get("route", "default") != "default" or config["encode"]["profile"] != "live":
+        return "automatic grain detection only runs on the default VQ profile"
+    if media.duration(info) < detection["min_seconds"]:
+        return f"shorter than {detection['min_seconds']} seconds"
+    video = media.main_video(info)
+    if not preview and not can_encode(video, config["encode"]):
+        return "encoding disabled or unsupported input format"
+    if video["width"] < grain.WIDTH or video["height"] < grain.HEIGHT:
+        return f"smaller than the {grain.WIDTH}×{grain.HEIGHT} sample"
+    return None
+
+
+def tune_job(path, info, config, temp, metrics, *, preview=False):
+    """Resolve one isolated config for both the search and the final mux."""
+    e = config["encode"].copy()
+    name = e["profile"]
+    route = config.get("route", "default")
+    if reason := grain_skip_reason(info, config, preview):
+        metrics["grain_skipped"] = reason
+    else:
+        stage("grain_detection")
+        hint = grain.suggest(path, info, config, temp, metrics)
+        metrics["grain_hint"] = hint
+        if config["grain_detection"]["mode"] == "auto" and hint == "grain":
+            name, route = "grain", "auto"
+    e["profile"] = name
+    profile = config["profiles"][name]
+    for key in ("preset", "tune"):
+        if key in profile:
+            e[key] = profile[key]
+    history.set_profile(name)
+    metrics.update(profile=name, route=route, preset=e["preset"], tune=e["tune"])
+    log_event(
+        "profile",
+        "Profile %s (%s), preset %s, tune %s",
+        name,
+        route,
+        e["preset"],
+        e["tune"],
+        **metrics,
+    )
+    return {**config, "encode": e}
+
+
+def decide(path, info, config, temp, metrics=None):
+    if metrics is None:
+        metrics = {}
+    e = config["encode"]
+    v = media.main_video(info)
+    metrics.update(
+        source_codec=v["codec_name"],
+        width=v["width"],
+        height=v["height"],
+        fps=media.fps(v),
+        duration_seconds=media.duration(info),
+        tracks=[s.get("codec_name") for s in info["streams"]],
+    )
+    log.info(
+        "%s %sx%s %.3f fps %s transfer=%s %.1fs %s bytes tracks=%s",
+        v["codec_name"],
+        v["width"],
+        v["height"],
+        media.fps(v),
+        v.get("pix_fmt"),
+        v.get("color_transfer"),
+        media.duration(info),
+        info["format"]["size"],
+        [s.get("codec_name") for s in info["streams"]],
+    )
+    if not can_encode(v, e):
+        return None, "encoding disabled or outside supported encode formats", None
+    metrics["encode_bit_depth"] = 10 if e["pixel_format"] == "yuv420p10le" else 8
+    metrics["keyint_frames"] = media.keyframes(info, e)
+    scale = media.plan_scale(v, e)
+    if scale:
+        metrics.update(search_width=scale.width, search_height=scale.height)
+        log_event(
+            "scale", "Testing %sx%s against a scaled reference", *scale, video_filter=scale.filter
+        )
+    stage("bitrate")
+    kbps, retained = media.budget(path, info, v, config["media"])
+    metrics.update(video_kbps=kbps, estimated_retained_bytes=round(retained))
+    total = int(info["format"]["size"])
+    log.info("Video kbps=%s estimated retained bytes=%d", kbps or "unknown", retained)
+    base = e["baseline_vmaf"]
+    metrics["target_vmaf"] = base
+    metrics["max_video_kbps"] = e.get("max_video_kbps", 0)
+    best = search(path, e, base, temp, scale)
+    if not best or best["vmaf"] < base:
+        return None, "no CRF met quality and size constraints", None
+
+    def record_prediction(result, score):
+        metrics.update(
+            target_vmaf=score,
+            sample_vmaf=result["vmaf"],
+            search_crf=result["crf"],
+            predicted_bytes=round(result["predicted_encode_size"] + retained),
+            predicted_video_kbps=result["predicted_encode_size"]
+            * 8
+            / (1000 * media.video_seconds(v, info)),
+            predicted_encode_seconds=result["predicted_encode_seconds"],
+        )
+
+    record_prediction(best, base)
+    savings = estimate(best, retained, total, base)
+    if savings < e["min_savings"]:
+        return None, "insufficient whole-file savings", None
+    profile = config["profiles"][e["profile"]]
+    target = candidate(e, profile, v, kbps, savings)
+    if target < base:
+        auto = profile["auto_lower"] and e["quality"] == "clean"
+        log.info("Lower candidate %s, automatic selection=%s", target, auto)
+        if auto:
+            other = search(path, e, target, temp, scale)
+            if other and other["vmaf"] >= target:
+                gain = estimate(other, retained, total, target) - savings
+                if gain >= e["min_extra_savings"]:
+                    record_prediction(other, target)
+                    return other["crf"], f"VMAF {target}, additional {gain:.2f}% savings", scale
+            log.info("Lower target infeasible or too little gain")
+    return best["crf"], f"baseline VMAF {base}", scale

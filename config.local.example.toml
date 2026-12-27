@@ -1,0 +1,19 @@
+# Copy this file to config.local.toml. Remove the # from the lines you want to use.
+# See config.toml for defaults and docs/configuration.md for examples.
+# Restart RABBIT after editing.
+
+[watch]
+# settle_time = 30  # Seconds before newly queued files can start.
+
+[media]
+# remove_tags = ["title", "comment", "comments", "description"]
+
+[encode]
+# pixel_format = "yuv420p"  # Use 8-bit AV1.
+# baseline_vmaf = 97        # Ask for a closer match to the source.
+# downscale_4k_to_1080p = true
+# min_savings = 25
+# max_video_kbps = 6000    # Example: use a 6 Mbps video cap during search and encoding.
+
+[dashboard]
+# page_size = 25

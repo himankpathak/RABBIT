@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+config.local.toml
+config.local.toml.*
+/state/
+/logs/
+*.sqlite3*
+*.jsonl
+*.log
+.DS_Store
