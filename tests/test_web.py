@@ -76,6 +76,13 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn(b"/static/app.js", response.data)
         self.assertEqual(self.client.get("/missing").status_code, 404)
 
+    def test_rabbit_icon_is_shared_by_browser_and_dashboard(self):
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn('rel="icon" href="/static/rabbit.svg"', page)
+        self.assertIn('<img src="/static/rabbit.svg"', page)
+        with self.client.get("/static/rabbit.svg") as icon:
+            self.assertEqual(icon.status_code, 200)
+            self.assertEqual(icon.mimetype, "image/svg+xml")
 
     def test_sign_in_and_out(self):
         client = web.app.test_client()

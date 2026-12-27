@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 320" fill="none" stroke="#211f1d" stroke-linecap="round" stroke-linejoin="round">
+  <title>RABBIT</title>
+  <style>
+    @media (max-width: 24px) {
+      .whiskers { display: none }
+      .outline { stroke-width: 21 }
+      .face { stroke-width: 16 }
+    }
+  </style>
+  <path class="outline" fill="#fff8ec" stroke-width="12" d="M115 181C76 144 15 87 15 46c0-38 39-24 76 27 24 33 42 74 52 95C131 121 92 50 107 18c16-32 52 17 63 74 6 28 8 54 8 73 40 1 72 31 75 68 4 46-52 74-119 74-50 0-95-19-86-58 6-28 35-54 67-68Z"/>
+  <g class="face" stroke-width="11">
+    <path d="M143 229c5-18 24-21 34-8m32-3c4-17 19-19 28-9"/>
+    <path d="M181 249q15 17 33-7m-24-16 10 8m-2-11-7 12" stroke-width="9"/>
+  </g>
+  <path class="whiskers" stroke-width="6" d="M141 242q-18-3-38 4m39 4-38 11m42-4-31 18m125-49 26-7m-24 16 30 1m-34 6 23 9"/>
+</svg>
