@@ -30,6 +30,14 @@ During a VMAF search, the bar counts samples scored for the current CRF. It star
 
 Check **Last progress** on Overview or open **Logs** for individual sample scores. After 30 seconds of silence, RABBIT checks whether ab-av1 is still running and logs how long it has been since the last update. A slow sample can take several minutes. A running process alone cannot confirm that the search is advancing.
 
+## Logs and sample cache
+
+Set `retention_days` under `[watch]` to change the 90-day default. Older files can still use `log_retention_days`.
+
+RABBIT keeps daily logs for that many days, including today in UTC. The worker checks the ab-av1 sample caches at startup and daily between jobs. Each cache holds scores, sizes and timings for one encoder build.
+
+When a cache reaches the age limit, RABBIT clears the whole cache, even for older builds. The next search may take longer. Cleanup leaves your queue, job database and settings alone.
+
 ## Metadata cleanup
 
 By default, RABBIT leaves metadata handling to FFmpeg. Some formats support tags that MP4 cannot store. To remove specific tags from both AV1 encodes and stream copies, put their lowercase names in `config.local.toml`.
@@ -108,15 +116,43 @@ Start with a dark scene, a fast pan or a grainy shot. Compare the output with th
 
 Bit depth and scaling apply only to AV1 encodes. A stream copy keeps the original bit depth and resolution.
 
-For capped CRF, set `max_video_kbps` in `[encode]`. For example, `6000` asks SVT to limit video to 6 Mbps during both the VMAF search and the final encode. The default is `0` (off). Audio and subtitles are excluded. The encoder can overshoot. RABBIT logs a warning if the final video averages more than the cap and keeps the output. If no sampled CRF meets the quality and size requirements, normal Passthrough rules apply. Passthrough keeps the source bitrate.
+### How RABBIT chooses a CRF
 
-`max_encoded_percent` limits the size of a test encode. A sample can fit that limit while the whole file misses `min_savings`. For example, if a 10 GB file contains 4 GB of audio, shrinking the 6 GB video by 25% saves only 1.5 GB overall. At the default 20% threshold, RABBIT copies the streams.
+1. RABBIT checks the video format. By default it tries AV1 for supported SDR H.264 and HEVC files. It picks the profile, preset, tune, bit depth and any scaling before sampling.
+2. [ab-av1](https://github.com/alexheretic/ab-av1/blob/v0.12.0/README.md#crf-search) searches for a CRF that meets the mean VMAF target and `max_encoded_percent` on the samples. The defaults are VMAF 97 and 100% of the input sample size. RABBIT requests 15-second samples about every 10 minutes, with at least four when the video is long enough.
+3. RABBIT adds the estimated size of copied tracks and container overhead to the video estimate. If the first search fails or predicted whole-file savings fall below `min_savings`, RABBIT uses Passthrough. It checks savings again after encoding.
+4. For eligible encodes, RABBIT applies the average bitrate limit or the optional savings rules below. It uses the selected CRF for the full encode.
 
-### Lower VMAF targets
+A higher CRF usually gives a smaller file and less detail. VMAF measures similarity on the sampled clips. A high mean can hide a poor result in one scene. When downscaling, RABBIT compares with a downscaled reference, so VMAF excludes detail lost during resizing.
 
-By default, RABBIT only logs suggestions. It considers a lower score after the first search meets both the quality and savings targets. The source dimensions, video bitrate and profile limit which suggestions apply.
+### Limit average video bitrate
 
-To allow a second search for clean sources, set `quality = "clean"` under `[encode]` and `auto_lower = true` in the relevant profile, such as `[profiles.live]`. RABBIT uses the second result only if it meets the lower target and saves at least `min_extra_savings` more percentage points. For example, a change from 40% to 42% saves two extra points.
+These are the defaults in `[encode]`.
+
+```toml
+[encode]
+baseline_vmaf = 97
+min_savings = 20
+max_average_video_kbps = 10000
+bitrate_vmaf_targets = [96, 95]
+max_video_kbps = 0
+```
+
+RABBIT estimates the average from predicted video bytes and video duration. Audio and subtitles count toward whole-file savings only. With the defaults, a 10 GB source must shrink to 8 GB or less.
+
+If VMAF 97 meets the savings requirement but exceeds 10 Mbps, RABBIT tries 96, then 95. It stops at the first estimate that meets both limits. This applies to all profiles and resolutions. Setting `quality = "degraded"` disables these retries.
+
+Use a descending list of scores below the baseline. Half points such as `96.5` work too. Use `[]` to keep the baseline. If you change only the baseline in your local settings, RABBIT skips any default retry score at or above it.
+
+If none fits, the job goes to **Review**. RABBIT also checks the finished AV1 video before publishing it. An unmeasurable or excessive average goes to **Review** without a second full encode. Check History for the estimate and measured average, and Logs for the search attempts. Passthrough preserves the source bitrate and can exceed the limit.
+
+The average limit lets individual scenes use more bits. Set `max_average_video_kbps = 0` to turn it off. The separate `max_video_kbps` passes [SVT's capped CRF option](https://github.com/AOMediaCodec/SVT-AV1/blob/main/Docs/Parameters.md) (`mbr`) to the sample and final encodes. It can reduce quality in demanding scenes and can overshoot. On its own it only triggers a warning if the final average exceeds the cap.
+
+### Optional savings rules
+
+When `max_average_video_kbps = 0`, RABBIT can suggest a lower VMAF target based on estimated savings, source dimensions, codec, input video bitrate and the profile limits. The defaults consider 1080p sources up to 1920 pixels wide. The first matching entry in `candidates` sets the suggested target, subject to the profile minimum. Missing bitrate information or `quality = "degraded"` keeps the baseline.
+
+By default, RABBIT only logs suggestions. To allow a second search, set `quality = "clean"` under `[encode]` and `auto_lower = true` in the profile. RABBIT uses the second result only if it meets the lower target and saves at least `min_extra_savings` more percentage points. The average bitrate setting replaces this search when enabled.
 
 ## Development with Docker
 

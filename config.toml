@@ -12,7 +12,7 @@ settle_time = 30        # Wait before processing. Changed files require a new sc
 poll_interval = 2       # Seconds between queue checks when idle.
 log_level = "INFO"      # Use "DEBUG" to include raw metadata and tool diagnostics.
 log_dir = "logs"        # Use a path relative to state_dir or an absolute path.
-log_retention_days = 90 # Keep this many days of logs, including today in UTC (1–36500).
+retention_days = 90     # Days of logs to keep and how often to reset each ab-av1 sample cache (1–36500).
 retry_seconds = 1800    # Wait at least this many seconds before retrying a failed job.
 max_attempts = 3        # Count the first attempt and all retries. Files that need review skip retries.
 # Use lowercase extensions with a leading dot. RABBIT also matches uppercase filenames.
@@ -58,8 +58,10 @@ min_samples = 4             # Aim for at least this many samples. Short clips ca
 sample_duration = "15s"     # Set the length of each sample. Longer samples take more CPU time.
 max_encoded_percent = 100   # Limit sample size as a % of the source. Use 95 to require 5% savings.
 min_savings = 20            # Require this % savings on the whole file, both predicted and actual (0–100).
-max_video_kbps = 0          # SVT capped CRF for VMAF samples and AV1 encodes. 0 disables the cap.
-baseline_vmaf = 95          # Target this mean VMAF score on the first search. Higher means a closer match.
+max_video_kbps = 0          # SVT capped CRF (mbr). Can overshoot. 0 disables encoder rate limiting.
+max_average_video_kbps = 10000 # Check predicted and final AV1 video averages. 0 disables the check.
+baseline_vmaf = 97          # Target this mean VMAF score on the first search.
+bitrate_vmaf_targets = [96, 95] # If over the average, try these lower targets in order.
 profile = "live"            # Choose "live", "anime" or "grain" for files without a folder or CLI override.
 quality = "unknown"         # Only "clean" allows a lower target. "degraded" also turns off suggestions.
 

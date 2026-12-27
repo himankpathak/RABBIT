@@ -84,6 +84,18 @@ class SettingsEditorTests(unittest.TestCase):
             self.assertEqual(web.config["encode"]["baseline_vmaf"], 97)
             self.assertFalse(self.get()["pending"])
 
+    def test_shared_retention_and_legacy_overrides(self):
+        self.assertEqual(self.current["watch"]["retention_days"], 90)
+        self.assertEqual(self.save("[watch]\nlog_retention_days=12").status_code, 200)
+        self.assertEqual(settings.load()["watch"]["retention_days"], 12)
+        revision = self.get()["revision"]
+        self.assertEqual(self.save("[watch]\nretention_days=7", revision).status_code, 200)
+        self.assertEqual(settings.load()["watch"]["retention_days"], 7)
+        with patch.dict(os.environ, LOG_RETENTION_DAYS="19"):
+            self.assertEqual(settings.load()["watch"]["retention_days"], 19)
+            with patch.dict(os.environ, RETENTION_DAYS="21"):
+                self.assertEqual(settings.load()["watch"]["retention_days"], 21)
+
     def test_invalid_settings_and_path_changes_do_not_replace_saved_file(self):
         settings.create_example(self.state)
         for data in (
@@ -92,6 +104,9 @@ class SettingsEditorTests(unittest.TestCase):
             "[bad",
             "foo=3",
             "[watch]\nlog_retention_days=0",
+            "[watch]\nretention_days=36501",
+            "[watch]\nretention_days=true",
+            "[watch]\nretention_days=30\nlog_retention_days=90",
             "[encode]\nbaseline_vmaf=150",
             "[encode]\nmax_video_kbps=-1",
             "[encode]\nmax_video_kbps=100001",

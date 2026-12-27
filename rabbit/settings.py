@@ -73,20 +73,41 @@ def parse_local(data):
         raise ValueError(f"Invalid {LOCAL}: {exc}") from exc
 
 
+def _retention_alias(config):
+    watch = config.get("watch")
+    if not isinstance(watch, dict) or "log_retention_days" not in watch:
+        return config
+    if "retention_days" in watch:
+        raise ValueError("Use only watch.retention_days and remove log_retention_days")
+    watch = watch.copy()
+    watch["retention_days"] = watch.pop("log_retention_days")
+    return {**config, "watch": watch}
+
+
 def load(path=None, *, overrides=None):
     """An explicit --config selects a standalone file, isolated from local overrides."""
     with (path or DEFAULTS).open("rb") as stream:
-        config = tomllib.load(stream)
+        config = _retention_alias(tomllib.load(stream))
     if path is None:
         state = Path(os.getenv("STATE_DIR", config["watch"]["state_dir"]))
         if overrides is None:
             data = read_local(state)
             overrides = parse_local(data) if data is not None else {}
-        _merge(config, overrides)
+        _merge(config, _retention_alias(overrides))
+        # Keep older baseline-only overrides valid when inheriting the default retry list.
+        if "bitrate_vmaf_targets" not in overrides.get("encode", {}):
+            encode = config["encode"]
+            encode["bitrate_vmaf_targets"] = [
+                score
+                for score in encode.get("bitrate_vmaf_targets", [])
+                if score < encode["baseline_vmaf"]
+            ]
 
     watch = config["watch"]
     watch.setdefault("log_dir", "logs")
-    watch.setdefault("log_retention_days", 90)
+    watch.setdefault("retention_days", 90)
+    if "LOG_RETENTION_DAYS" in os.environ and "RETENTION_DAYS" not in os.environ:
+        watch["retention_days"] = int(os.environ["LOG_RETENTION_DAYS"])
     watch.setdefault("error_dir", "/errors")
     for key, value in watch.items():
         if key.upper() in os.environ and type(value) in (int, str):
@@ -151,10 +172,20 @@ def validate(config):
     limit = e.get("max_video_kbps", 0)
     if type(limit) is not int or not 0 <= limit <= 100_000:
         raise ValueError("max_video_kbps must be an integer from 0 to 100000")
+    average = e.get("max_average_video_kbps", 0)
+    if type(average) is not int or average < 0:
+        raise ValueError("max_average_video_kbps must be a nonnegative integer")
+    previous = e["baseline_vmaf"]
+    for target in e.get("bitrate_vmaf_targets", []):
+        if type(target) not in (int, float) or not 0 < target < previous:
+            raise ValueError(
+                "bitrate_vmaf_targets must decrease from baseline_vmaf and stay above 0"
+            )
+        previous = target
     if e["min_samples"] < 1 or e["max_encoded_percent"] <= 0:
         raise ValueError("min_samples and max_encoded_percent must be positive")
-    if not 1 <= w["log_retention_days"] <= 36500:
-        raise ValueError("log_retention_days must be between 1 and 36500")
+    if type(w["retention_days"]) is not int or not 1 <= w["retention_days"] <= 36500:
+        raise ValueError("retention_days must be between 1 and 36500")
     if w["log_level"].upper() not in logging.getLevelNamesMapping():
         raise ValueError("Invalid log_level")
     for key, values in (

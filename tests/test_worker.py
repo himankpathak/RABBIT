@@ -40,24 +40,24 @@ class Decisions(unittest.TestCase):
             (1999, 60, 95),
             (2000, 60, 95),
             (5000, 60, 95),
-            (5001, 39.99, 95),
+            (5001, 39.99, 97),
             (5001, 40, 94),
             (5001, 59.99, 94),
             (5001, 60, 93),
-            (None, 80, 95),
+            (None, 80, 97),
         ]:
             self.assertEqual(
                 policy.candidate(self.e, self.profile, self.video, kbps, savings), target
             )
         self.e["quality"] = "degraded"
-        self.assertEqual(policy.candidate(self.e, self.profile, self.video, 6000, 80), 95)
+        self.assertEqual(policy.candidate(self.e, self.profile, self.video, 6000, 80), 97)
 
     def test_fps_does_not_limit_lower_targets(self):
         for rate in ("15/1", "60000/1001", "120/1", "0/0"):
             video = dict(self.video, avg_frame_rate=rate)
             self.assertEqual(policy.candidate(self.e, self.profile, video, 6000, 60), 93)
         uhd = dict(self.video, width=3840, height=2160)
-        self.assertEqual(policy.candidate(self.e, self.profile, uhd, 6000, 60), 95)
+        self.assertEqual(policy.candidate(self.e, self.profile, uhd, 6000, 60), 97)
 
     @patch("rabbit.media.probe")
     def test_reject_wrong_encoded_bit_depth(self, probe):
@@ -219,7 +219,7 @@ class Decisions(unittest.TestCase):
                 {
                     "type": "crf-search-done",
                     "crf": 31,
-                    "vmaf": 95.2,
+                    "vmaf": 97.2,
                     "predicted_encode_size": 5_000_000,
                     "predicted_encode_seconds": 3,
                 }
@@ -301,6 +301,7 @@ class Decisions(unittest.TestCase):
 
     @patch("rabbit.policy.search")
     def test_second_search_and_savings(self, search):
+        self.e.update(max_average_video_kbps=0, baseline_vmaf=95)
         def decide():
             return policy.decide(None, self.info, self.cfg, None)[0]
 
@@ -330,6 +331,136 @@ class Decisions(unittest.TestCase):
         self.assertEqual(decide(), 30)
         self.assertEqual(decide(), 34)
         self.assertEqual(search.call_args.args[2], 93)
+
+    def configure_average(self):
+        self.e.update(
+            baseline_vmaf=97,
+            min_savings=10,
+            max_average_video_kbps=8000,
+            bitrate_vmaf_targets=[96, 95],
+        )
+        self.video.update(bit_rate="16000000", duration="10", width=3840, height=2160)
+        self.info["format"].update(size=22_000_000)
+        self.info["streams"].append({"codec_type": "audio", "bit_rate": "1600000"})
+
+    @staticmethod
+    def prediction(target, kbps):
+        return {
+            "crf": 120 - target,
+            "vmaf": target + 0.1,
+            "predicted_encode_seconds": 10,
+            "predicted_encode_size": kbps * 1250,
+        }
+
+    @patch("rabbit.policy.search")
+    def test_average_uses_first_qualifying_target_without_encoder_cap(self, search):
+        self.configure_average()
+        self.e["downscale_4k_to_1080p"] = True
+        self.assertEqual(media.svt_params(self.e), ["tune=0"])
+        for rates in ([8000], [9500, 7999], [12000, 8001, 7800]):
+            with self.subTest(rates=rates):
+                search.reset_mock()
+                targets = [97, 96, 95][: len(rates)]
+                search.side_effect = [self.prediction(t, rate) for t, rate in zip(targets, rates)]
+                metrics = {}
+                crf, _, scale = policy.decide("in", self.info, self.cfg, "tmp", metrics)
+                self.assertEqual(crf, 120 - targets[-1])
+                self.assertEqual([call.args[2] for call in search.call_args_list], targets)
+                self.assertEqual(scale, media.Scale(1920, 1080))
+                self.assertTrue(all(call.args[4] == scale for call in search.call_args_list))
+                self.assertEqual(metrics["target_vmaf"], targets[-1])
+                self.assertEqual(metrics["predicted_video_kbps"], rates[-1])
+                self.assertEqual(metrics["predicted_bytes"], rates[-1] * 1250 + 2_000_000)
+
+    @patch("rabbit.media.execute")
+    def test_fractional_targets_reach_ab_av1_in_order(self, execute):
+        self.configure_average()
+        self.e.update(max_average_video_kbps=5000, bitrate_vmaf_targets=[96.5, 96, 95.5, 95])
+        targets = [97, 96.5, 96, 95.5, 95]
+        execute.side_effect = [
+            subprocess.CompletedProcess(
+                [], 0, json.dumps(dict(self.prediction(t, rate), type="crf-search-done")), ""
+            )
+            for t, rate in zip(targets, [8000, 7000, 6000, 5001, 5000])
+        ]
+        metrics = {}
+        crf, _, _ = policy.decide("in", self.info, self.cfg, "tmp", metrics)
+        commands = [call.args[0] for call in execute.call_args_list]
+        self.assertEqual(
+            [cmd[cmd.index("--min-vmaf") + 1] for cmd in commands], list(map(str, targets))
+        )
+        self.assertEqual((crf, metrics["predicted_video_kbps"]), (25, 5000))
+
+    @patch("rabbit.policy.search")
+    def test_average_checks_savings_before_relaxing_quality(self, search):
+        self.configure_average()
+        # 17.8 MB of video plus 2 MB of audio saves exactly 10% on 22 MB.
+        exact = self.prediction(97, 14240)
+        search.return_value = dict(exact, predicted_encode_size=17_800_001)
+        crf, reason, _ = policy.decide("in", self.info, self.cfg, "tmp")
+        self.assertIsNone(crf)
+        self.assertIn("whole-file savings", reason)
+        search.assert_called_once()
+        search.side_effect = [exact, None, self.prediction(95, 8000)]
+        self.assertEqual(policy.decide("in", self.info, self.cfg, "tmp")[0], 25)
+        search.side_effect = [None]
+        self.assertIsNone(policy.decide("in", self.info, self.cfg, "tmp")[0])
+
+    @patch("rabbit.policy.search")
+    def test_average_rejects_overshoot_bad_scores_and_unsafe_fallbacks(self, search):
+        self.configure_average()
+        search.side_effect = [
+            self.prediction(97, 12000),
+            self.prediction(95, 7500),
+            self.prediction(95, 8001),
+        ]
+        with self.assertRaisesRegex(media.Review, "8000 kbps"):
+            policy.decide("in", self.info, self.cfg, "tmp")
+        self.assertEqual(search.call_count, 3)
+        self.e["quality"] = "degraded"
+        search.side_effect = [self.prediction(97, 9000)]
+        with self.assertRaises(media.Review):
+            policy.decide("in", self.info, self.cfg, "tmp")
+        self.assertEqual(search.call_count, 4)
+
+    def test_final_average_uses_only_video_and_requires_a_measurement(self):
+        self.configure_average()
+        metrics = {}
+        self.video["bit_rate"] = "8000000"
+        worker.check_video_bitrate(None, self.info, 0, metrics, average_limit=8000)
+        self.assertEqual(metrics["output_video_kbps"], 8000)
+        del self.video["bit_rate"]
+        with (
+            patch("rabbit.media.packet_bytes", return_value=10_000_001),
+            self.assertRaises(media.Review),
+        ):
+            worker.check_video_bitrate(None, self.info, 0, {}, average_limit=8000)
+        with (
+            patch("rabbit.media.packet_bytes", side_effect=RuntimeError),
+            self.assertRaisesRegex(media.Review, "Cannot verify"),
+        ):
+            worker.check_video_bitrate(None, self.info, 0, {}, average_limit=8000)
+
+    def test_over_budget_encode_is_never_published(self):
+        self.configure_average()
+        with tempfile.TemporaryDirectory() as d, worker.lock_staging(Path(d)):
+            original, output = Path(d) / "original.mkv", Path(d) / "result.mp4"
+            original.write_bytes(b"placeholder")
+            with (
+                patch("rabbit.media.probe", return_value=self.info),
+                patch("rabbit.policy.tune_job", return_value=self.cfg),
+                patch("rabbit.policy.search", return_value=self.prediction(97, 7900)),
+                patch(
+                    "rabbit.media.mux",
+                    side_effect=lambda src, dest, *a, **kw: dest.write_bytes(b"small"),
+                ),
+                patch("rabbit.media.validate", return_value=self.info),
+                self.assertRaisesRegex(media.Review, "above the 8000"),
+            ):
+                worker.process(original, output, worker.stamp(original), self.cfg, Path(d), False)
+            self.assertTrue(original.exists())
+            self.assertFalse(output.exists())
+            self.assertFalse((output.parent / ".encoder-staging/pending.mp4").exists())
 
     def test_exclusive_staging(self):
         with (
@@ -609,15 +740,20 @@ class RealMedia(unittest.TestCase):
                 (done["route"], done["profile"], done["preset"], done["tune"]),
                 ("folder", "grain", 2, 6),
             )
-            self.assertEqual((done["target_vmaf"], done["encode_bit_depth"]), (95, 8))
+            self.assertEqual(done["encode_bit_depth"], 8)
+            self.assertLessEqual(done["output_video_kbps"], 10000)
+            self.assertGreaterEqual(done["sample_vmaf"], done["target_vmaf"])
             result = media.probe(base / "out" / src.name, {"probe_timeout": 10})
             self.assertEqual(result["streams"][0]["pix_fmt"], "yuv420p")
             self.assertFalse(any(e["event"] == "grain_hint" for e in logs))
             commands = [e["command"] for e in logs if e["event"] == "command" and e.get("job_id")]
-            search = next(cmd for cmd in commands if "crf-search" in cmd)
-            self.assertIn("tune=6", search)
-            self.assertEqual(search[search.index("--pix-format") + 1], "yuv420p")
-            self.assertEqual(search[search.index("--min-vmaf") + 1], "95")
+            searches = [cmd for cmd in commands if "crf-search" in cmd]
+            targets = [float(cmd[cmd.index("--min-vmaf") + 1]) for cmd in searches]
+            self.assertEqual(targets, [97, 96, 95][: len(targets)])
+            self.assertEqual(targets[-1], done["target_vmaf"])
+            for search in searches:
+                self.assertIn("tune=6", search)
+                self.assertEqual(search[search.index("--pix-format") + 1], "yuv420p")
             self.assertTrue(
                 any(
                     "-svtav1-params" in cmd and "tune=6" in cmd[cmd.index("-svtav1-params") + 1]
@@ -800,6 +936,7 @@ class RealMedia(unittest.TestCase):
                 (ROOT / "config.toml")
                 .read_text()
                 .replace("remove_tags = []", f"remove_tags = {json.dumps(tags)}")
+                .replace("max_average_video_kbps = 10000", "max_average_video_kbps = 8000")
             )
 
             def batch(*args):
@@ -813,7 +950,10 @@ class RealMedia(unittest.TestCase):
 
             self.assertIn("DRY RUN", batch("--dry-run"))
             self.assertFalse(output.exists())
-            self.assertIn("Published", batch())
+            (cache,) = (base / "state/cache").glob("*/ab-av1/sample-encode-cache")
+            published = batch()
+            self.assertIn("(cached)", published)
+            self.assertIn("Published", published)
             out = output / src.name
             self.assertEqual(src.read_bytes(), data)
             info = media.probe(out, {"probe_timeout": 10})
@@ -826,7 +966,12 @@ class RealMedia(unittest.TestCase):
             self.assertNotIn("title", info["format"]["tags"])
             self.assertNotIn("comment", info["format"]["tags"])
             self.assertEqual(info["streams"][1]["tags"]["language"], "eng")
-            self.assertNotIn("Processing", batch())
+            # Advance only the cache age. An idle batch should expire it and keep job history.
+            os.utime(cache.parent, (1, 1))
+            idle = batch()
+            self.assertNotIn("Processing", idle)
+            self.assertIn("Removed expired ab-av1 cache", idle)
+            self.assertFalse(cache.exists())
             media.run(
                 "ffmpeg",
                 "-v",
@@ -887,6 +1032,10 @@ class RealMedia(unittest.TestCase):
             self.assertGreater(done[0]["elapsed_seconds"], 0)
             self.assertGreaterEqual(done[0]["sample_vmaf"], done[0]["target_vmaf"])
             self.assertTrue(done[0]["decode_checked"])
+            self.assertGreater(done[0]["output_video_kbps"], 0)
+            self.assertLessEqual(done[0]["output_video_kbps"], 8000)
+            self.assertLessEqual(done[0]["predicted_video_kbps"], 8000)
+            self.assertNotIn("output_video_kbps", done[1])
             self.assertTrue(all(job["metadata_checked"] == tags for job in done))
             self.assertIsNone(done[1]["crf"])
             self.assertTrue(

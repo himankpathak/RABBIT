@@ -10,8 +10,11 @@
     {{ metric('Output',job.output_bytes|default(none)|size) }}
     {{ metric('Reduction', ('%.1f%%'|format(job.saved_bytes*100/job.input_bytes)) if job.saved_bytes is number and job.input_bytes else '—') }}
   </div>
-  {% if job.output_video_kbps is number %}
-  <p class="sub">Video average {{ job.output_video_kbps|round|int }} kbps · Estimated {{ job.predicted_video_kbps|round|int }} kbps · Cap {{ job.max_video_kbps }} kbps</p>
+  {% if job.output_video_kbps is number or (job.max_average_video_kbps and job.predicted_video_kbps is number and job.action != 'copy') %}
+  <p class="sub">AV1 video{% if job.output_video_kbps is number %} · Average {{ job.output_video_kbps|round(1) }} kbps{% endif %}
+    {% if job.predicted_video_kbps is number %} · Estimated {{ job.predicted_video_kbps|round(1) }} kbps{% endif %}
+    {% if job.max_average_video_kbps %} · Average limit {{ job.max_average_video_kbps }} kbps{% endif %}
+    {% if job.max_video_kbps %} · SVT cap {{ job.max_video_kbps }} kbps{% endif %}</p>
   {% endif %}
   {% if job.paused_seconds %}<small>Total time includes {{ job.paused_seconds|duration }} paused.</small>{% endif %}
   {% if stages %}

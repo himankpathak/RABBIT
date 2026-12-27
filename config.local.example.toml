@@ -10,10 +10,11 @@
 
 [encode]
 # pixel_format = "yuv420p"  # Use 8-bit AV1.
-# baseline_vmaf = 97        # Ask for a closer match to the source.
+# baseline_vmaf = 98        # Ask for a closer match to the source.
 # downscale_4k_to_1080p = true
 # min_savings = 25
-# max_video_kbps = 6000    # Example: use a 6 Mbps video cap during search and encoding.
+# max_average_video_kbps = 8000  # Check the AV1 video average without restricting peaks.
+# bitrate_vmaf_targets = [96.5, 96] # Try lower scores in order if over the average.
 
 [dashboard]
 # page_size = 25

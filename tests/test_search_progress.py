@@ -81,6 +81,8 @@ sys.exit(1)
                 "started": now - 300,
                 "input_bytes": 1000000000,
                 "stage": "search",
+                "max_average_video_kbps": 8000,
+                "predicted_video_kbps": 9140,
                 "search": {
                     "updated": now - 65,
                     "target": 97,
@@ -101,6 +103,8 @@ sys.exit(1)
                 for live in (0, 1):
                     response = client.get(f"/panel?live={live}")
                     html = response.get_data(as_text=True)
+                    self.assertIn("Video average limit 8000 kbps", html)
+                    self.assertIn("Previous estimate 9140 kbps", html)
                     self.assertIn("Attempt 2 · Encoding sample 3 of 4", html)
                     self.assertIn('max="4" value="2"', html)
                     self.assertIn("Last progress 1m 05s ago", html)

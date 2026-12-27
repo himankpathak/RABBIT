@@ -303,6 +303,8 @@ def decide(path, info, config, temp, metrics=None):
     base = e["baseline_vmaf"]
     metrics["target_vmaf"] = base
     metrics["max_video_kbps"] = e.get("max_video_kbps", 0)
+    average_limit = e.get("max_average_video_kbps", 0)
+    metrics["max_average_video_kbps"] = average_limit
     best = search(path, e, base, temp, scale)
     if not best or best["vmaf"] < base:
         return None, "no CRF met quality and size constraints", None
@@ -323,6 +325,42 @@ def decide(path, info, config, temp, metrics=None):
     savings = estimate(best, retained, total, base)
     if savings < e["min_savings"]:
         return None, "insufficient whole-file savings", None
+    if average_limit:
+        # A video budget replaces the discretionary savings-based second search.
+        # Only relax quality when the baseline is worthwhile but over budget.
+        targets = [] if e["quality"] == "degraded" else e.get("bitrate_vmaf_targets", [])
+        for target in (base, *targets):
+            if target != base:
+                result = search(path, e, target, temp, scale)
+                if not result or result["vmaf"] < target:
+                    continue
+                if estimate(result, retained, total, target) < e["min_savings"]:
+                    continue
+                record_prediction(result, target)
+            rate = metrics["predicted_video_kbps"]
+            log_event(
+                "bitrate_budget",
+                "VMAF %s, CRF %s: estimated %.1f kbps video, limit %d kbps (%s)",
+                target,
+                metrics["search_crf"],
+                rate,
+                average_limit,
+                "fits" if rate <= average_limit else "over budget",
+                target_vmaf=target,
+                crf=metrics["search_crf"],
+                predicted_video_kbps=rate,
+                max_average_video_kbps=average_limit,
+            )
+            if rate <= average_limit:
+                return (
+                    metrics["search_crf"],
+                    f"VMAF {target} within {average_limit} kbps video budget",
+                    scale,
+                )
+        raise media.Review(
+            f"No eligible CRF met the {average_limit} kbps video average. "
+            f"Last qualifying estimate was {rate:.1f} kbps at VMAF {metrics['target_vmaf']}."
+        )
     profile = config["profiles"][e["profile"]]
     target = candidate(e, profile, v, kbps, savings)
     if target < base:

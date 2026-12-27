@@ -44,7 +44,7 @@ class DailyLog(logging.Handler):
     def __init__(self, directory, days, dry_run):
         super().__init__()
         if not 1 <= days <= 36500:
-            raise ValueError("log_retention_days must be between 1 and 36500")
+            raise ValueError("retention_days must be between 1 and 36500")
         self.directory = directory
         self.days = days
         self.run_id = uuid.uuid4().hex
@@ -98,7 +98,7 @@ class DailyLog(logging.Handler):
 
 def configure(watch, state, dry_run):
     directory = (state / Path(watch["log_dir"])).resolve()
-    daily = DailyLog(directory, watch["log_retention_days"], dry_run)
+    daily = DailyLog(directory, watch["retention_days"], dry_run)
     console = logging.StreamHandler()
     console.setLevel(watch["log_level"].upper())
     if console.level > logging.DEBUG:

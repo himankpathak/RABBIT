@@ -210,8 +210,33 @@ class DashboardTests(unittest.TestCase):
         html = self.panel("view=history&live=1")
         self.assertIn("a.mkv", html)
         self.assertIn("1m 27s", html)
-        self.assertIn("Video average 2501 kbps · Estimated 2460 kbps · Cap 2500 kbps", html)
+        self.assertIn("Average 2501.4 kbps", html)
+        self.assertIn("Estimated 2460 kbps", html)
+        self.assertIn("SVT cap 2500 kbps", html)
+        self.assertNotIn("Average limit", html)
         self.assertNotIn("dry.mkv", html)
+
+    def test_average_limit_review_shows_estimate_without_claiming_an_output(self):
+        job = {
+            "event": "review",
+            "trace_id": "rate",
+            "timestamp": "2026-01-02T12:00:00Z",
+            "message": "Over budget",
+            "source": "private.mkv",
+            "input_bytes": 10000000,
+            "elapsed_seconds": 60,
+            "predicted_video_kbps": 8123,
+            "max_average_video_kbps": 8000,
+            "max_video_kbps": 0,
+        }
+        (self.root / "encoder-2026-01-02.jsonl").write_text(json.dumps(job))
+        for live in (0, 1):
+            html = self.panel(f"view=history&live={live}")
+            self.assertIn("Average limit 8000 kbps", html)
+            self.assertIn("Estimated 8123 kbps", html)
+            self.assertNotIn("SVT cap", html)
+            self.assertNotIn("Average 8123 kbps", html)
+            self.assertEqual("private.mkv" in html, bool(live))
 
     def test_recent_events_across_daily_files(self):
         paths = []

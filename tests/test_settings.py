@@ -30,7 +30,7 @@ class SettingsTests(unittest.TestCase):
     def test_encoding_and_watch_defaults_and_overrides(self):
         config = worker.load_config(self.args)
         self.assertFalse(config["watch"]["recursive"])
-        self.assertEqual(config["encode"]["baseline_vmaf"], 95)
+        self.assertEqual(config["encode"]["baseline_vmaf"], 97)
         self.assertEqual(config["encode"]["pixel_format"], "yuv420p10le")
         self.local.write_text(
             '[watch]\nrecursive = true\n[encode]\npixel_format = "yuv420p"\nbaseline_vmaf = 96'
@@ -38,10 +38,36 @@ class SettingsTests(unittest.TestCase):
         config = worker.load_config(self.args)
         self.assertTrue(config["watch"]["recursive"])
         self.assertEqual(config["encode"]["baseline_vmaf"], 96)
+        self.assertEqual(config["encode"]["bitrate_vmaf_targets"], [95])
         self.assertEqual(config["encode"]["pixel_format"], "yuv420p")
         self.local.write_text('[encode]\npixel_format = "invalid"')
         with self.assertRaisesRegex(ValueError, "pixel_format"):
             worker.load_config(self.args)
+
+    def test_average_limit_and_ordered_targets(self):
+        config = worker.load_config(self.args)
+        self.assertEqual(config["encode"]["max_average_video_kbps"], 10000)
+        self.assertEqual(config["encode"]["max_video_kbps"], 0)
+        self.assertEqual(config["encode"]["bitrate_vmaf_targets"], [96, 95])
+        prefix = "[encode]\nbaseline_vmaf=97\n"
+        self.local.write_text(
+            prefix + "max_average_video_kbps=5000\nbitrate_vmaf_targets=[96.5,96,95.5,95]"
+        )
+        local = worker.load_config(self.args)["encode"]
+        self.assertEqual(local["max_average_video_kbps"], 5000)
+        self.assertEqual(local["bitrate_vmaf_targets"], [96.5, 96, 95.5, 95])
+        for invalid in (
+            "max_average_video_kbps=-1",
+            "max_average_video_kbps=true",
+            "bitrate_vmaf_targets=[97]",
+            "bitrate_vmaf_targets=[96,96]",
+            "bitrate_vmaf_targets=[95,96]",
+            "bitrate_vmaf_targets=[false]",
+            "bitrate_vmaf_targets=[0]",
+        ):
+            self.local.write_text(prefix + invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                worker.load_config(self.args)
 
     def test_metadata_cleanup_is_opt_in(self):
         self.assertEqual(worker.load_config(self.args)["media"]["remove_tags"], [])
@@ -113,7 +139,7 @@ profile = "anime"
         self.assertFalse((state / settings.LOCAL).exists())
         self.assertEqual(settings.load()["encode"]["baseline_vmaf"], 98)
         (state / settings.LOCAL).write_text("[dashboard]\npage_size = 30")
-        self.assertEqual(settings.load()["encode"]["baseline_vmaf"], 95)
+        self.assertEqual(settings.load()["encode"]["baseline_vmaf"], 97)
         self.assertEqual(worker.load_config(self.args)["dashboard"]["page_size"], 30)
         self.assertEqual(settings.load(self.base)["dashboard"]["page_size"], 10)
 

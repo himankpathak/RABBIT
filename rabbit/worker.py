@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -156,14 +158,16 @@ def recover(db, output, tmp, watch=None):
         )
 
 
-def check_video_bitrate(path, output, limit, metrics):
-    """Report overshoot without rejecting an otherwise valid encode."""
+def check_video_bitrate(path, output, limit, metrics, *, average_limit=0):
+    """Enforce the average independently of SVT's optional capped CRF mode."""
     video = next(stream for stream in output["streams"] if stream["codec_type"] == "video")
     rate = media.stream_rate(video)
     if not rate:
         try:
             rate = media.packet_bytes(path) * 8 / media.video_seconds(video, output)
         except (OSError, RuntimeError, ValueError, media.Review) as exc:
+            if average_limit:
+                raise media.Review(f"Cannot verify the {average_limit} kbps video average") from exc
             event(
                 "bitrate_unavailable",
                 "Cannot measure video bitrate: %s",
@@ -172,7 +176,11 @@ def check_video_bitrate(path, output, limit, metrics):
             )
             return
     metrics["output_video_kbps"] = rate / 1000
-    if rate > limit * 1000:
+    if average_limit and rate > average_limit * 1000:
+        raise media.Review(
+            f"Encoded video averaged {rate / 1000:.1f} kbps, above the {average_limit} kbps limit."
+        )
+    if limit and rate > limit * 1000:
         event(
             "bitrate_warning",
             "Video averaged %.1f kbps, exceeding the SVT cap of %d kbps",
@@ -198,10 +206,12 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
     with tempfile.TemporaryDirectory(dir=state) as samples:
         config = policy.tune_job(path, info, config, samples, metrics)
         stage("analysis")
-        crf, reason, scale = policy.decide(path, info, config, samples, metrics)
+        with sample_cache(state, samples):
+            crf, reason, scale = policy.decide(path, info, config, samples, metrics)
     action = "stream copy" if crf is None else f"encode CRF {crf}"
     metrics.update(action="copy" if crf is None else "encode", crf=crf, reason=reason)
     limit = config["encode"].get("max_video_kbps", 0)
+    average_limit = config["encode"].get("max_average_video_kbps", 0)
     if limit and crf is not None:
         predicted = metrics["predicted_video_kbps"]
         event(
@@ -267,8 +277,8 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
             expected_pixel_format=config["encode"]["pixel_format"],
             scale=scale,
         )
-        if limit and crf is not None:
-            check_video_bitrate(tmp, output, limit, metrics)
+        if (limit or average_limit) and crf is not None:
+            check_video_bitrate(tmp, output, limit, metrics, average_limit=average_limit)
         metrics.update(metadata_checked=m["remove_tags"], decode_checked=m["verify_decode"])
         stage("publish")
         if stamp(path) != signature:
@@ -810,12 +820,8 @@ def process_queue(args, cfg, db, queue):
     return True
 
 
-def lock_staging(output, db=None, watch=None):
-    staging = output / ".encoder-staging"
-    if staging.is_symlink():
-        raise ValueError("Unsafe output staging folder")
-    staging.mkdir(exist_ok=True)
-    lock = (staging / "worker.lock").open("a+b")
+def lock_file(path):
+    lock = path.open("a+b")
     try:
         if os.name == "nt":
             import msvcrt
@@ -826,6 +832,75 @@ def lock_staging(output, db=None, watch=None):
             import fcntl
 
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except Exception:
+        lock.close()
+        raise
+
+
+@contextmanager
+def sample_cache(state, temp):
+    # Cover the entire VMAF ladder. A concurrent CLI run can still reuse its own samples.
+    try:
+        lock = lock_file(state / ".sample-cache.lock")
+    except OSError as exc:
+        log.warning("Using a temporary ab-av1 cache: %s", exc)
+        previous = os.environ.get("XDG_CACHE_HOME")
+        os.environ["XDG_CACHE_HOME"] = str(temp)
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop("XDG_CACHE_HOME", None)
+            else:
+                os.environ["XDG_CACHE_HOME"] = previous
+    else:
+        with lock:
+            yield
+
+
+def prune_cache(state, days):
+    """Expire whole ab-av1 databases, including those from older encoder builds."""
+    root = state / "cache"
+    if not root.is_dir() or root.is_symlink():
+        return
+    cutoff = time.time() - days * 86400
+    try:
+        with lock_file(state / ".sample-cache.lock"):
+            for build in root.iterdir():
+                if not re.fullmatch(r"[0-9a-f]{16}", build.name) or build.is_symlink():
+                    continue
+                parent = build / "ab-av1"
+                db = parent / "sample-encode-cache"
+                if parent.is_symlink() or db.is_symlink() or not db.is_dir():
+                    continue
+                # Creating the database changes its parent's mtime. Writes inside it do not.
+                if parent.stat().st_mtime > cutoff:
+                    continue
+                size = sum(p.lstat().st_size for p in db.rglob("*") if p.is_file())
+                shutil.rmtree(db)
+                with suppress(OSError):
+                    parent.rmdir()
+                    build.rmdir()
+                event(
+                    "cache_reset",
+                    "Removed expired ab-av1 cache %s (%d bytes)",
+                    build.name,
+                    size,
+                    build_id=build.name,
+                    removed_bytes=size,
+                )
+    except OSError as exc:
+        log.warning("Deferred ab-av1 cache cleanup: %s", exc)
+
+
+def lock_staging(output, db=None, watch=None):
+    staging = output / ".encoder-staging"
+    if staging.is_symlink():
+        raise ValueError("Unsafe output staging folder")
+    staging.mkdir(exist_ok=True)
+    lock = lock_file(staging / "worker.lock")
+    try:
         pending = staging / "pending.mp4"
         if db is not None:
             recover(db, output, pending, watch)
@@ -980,12 +1055,19 @@ def run_worker(args, cfg, parser):
         _lock = lock_staging(output, db, w)  # held until the worker exits
     log.info("Library %s output %s profile %s", watch, output, cfg["encode"]["profile"])
     if args.once:
+        if not args.dry_run:
+            prune_cache(state, w["retention_days"])
         return scan(args, cfg, db, {})
     interval = max(1, cfg.get("dashboard", {}).get("refresh_seconds", 5))
     queue, _stop = monitor.start(state, interval)
     previous_state = None
+    last_cleanup = None
     while True:
         try:
+            today = datetime.now(UTC).date()
+            if today != last_cleanup:
+                prune_cache(state, w["retention_days"])
+                last_cleanup = today
             mode = monitor.control_state(queue)
             if mode != previous_state:
                 event("queue_state", "Queue is %s", mode, queue_state=mode)

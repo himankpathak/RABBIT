@@ -372,6 +372,7 @@ def masked_event(row, job_ids):
         "predicted_video_kbps",
         "output_video_kbps",
         "max_video_kbps",
+        "max_average_video_kbps",
         "crf",
         "sample_vmaf",
         "target_vmaf",
