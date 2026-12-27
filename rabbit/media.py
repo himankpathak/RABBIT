@@ -292,12 +292,18 @@ def fps(v):
         return 0
 
 
-def stream_rate(stream):
-    tags = stream.get("tags", {})
+def stream_rate(stream, *, allow_tags=True):
+    # BPS tags can describe the original stream after a transcode.
+    tags = stream.get("tags", {}) if allow_tags else {}
     for value in (stream.get("bit_rate"), tags.get("BPS"), tags.get("BPS-eng")):
         if str(value).isdigit() and int(value) > 0:
             return int(value)
     return None
+
+
+def video_kbps(video_bytes, seconds):
+    """Decimal kilobits per second for the primary video track alone."""
+    return video_bytes * 8 / (1000 * seconds)
 
 
 def packet_bytes(path):

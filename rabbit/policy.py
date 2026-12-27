@@ -51,7 +51,12 @@ class SearchProgress:
                     crf=crf,
                     sample_vmaf=mean,
                 )
-                self.publish(mean=mean, mean_crf=crf)
+                size = result.get("predicted_encode_size")
+                self.publish(
+                    mean=mean,
+                    mean_crf=crf,
+                    video_bytes=size if type(size) is int and size > 0 else None,
+                )
             return
 
         # Verbose output adds per-clip milestones. Only publish numeric fields,
@@ -156,7 +161,10 @@ def search(path, e, target, temp, scale=None):
     )
     result = media.execute(cmd, progress=SearchProgress(target))
     try:
-        return parse_search(result)
+        match = parse_search(result)
+        if not match or match["vmaf"] < target:
+            log_event("search_miss", "No CRF met the quality and size limits", target_vmaf=target)
+        return match
     except ValueError, KeyError, TypeError, RuntimeError:
         log_event(
             "search_error",
@@ -184,21 +192,26 @@ def candidate(e, profile, v, kbps, savings):
     return min(base, max(floor, proposed))
 
 
-def estimate(result, retained, total, target):
+def estimate(result, retained, total, target, min_savings):
     size = result["predicted_encode_size"] + retained
     savings = (total - size) * 100 / total
-    gb = (total - size) / 1e9
     seconds = result["predicted_encode_seconds"]
-    log.info(
-        "Target %s mean %.2f CRF %s projected %.4f GB saved %.4f GB (%.2f%%) time %.1fs GB/hour %s",
+    log_event(
+        "estimate",
+        "VMAF %s · mean %.2f · CRF %s · %s estimated · %.1f%% savings · %s",
         target,
         result["vmaf"],
         result["crf"],
-        size / 1e9,
-        gb,
+        history.size(size),
         savings,
-        seconds,
-        round(gb * 3600 / seconds, 3) if seconds else "unknown",
+        history.duration(seconds),
+        target_vmaf=target,
+        sample_vmaf=result["vmaf"],
+        crf=result["crf"],
+        predicted_bytes=round(size),
+        min_savings=min_savings,
+        savings_percent=savings,
+        predicted_encode_seconds=seconds,
     )
     return savings
 
@@ -271,10 +284,11 @@ def decide(path, info, config, temp, metrics=None):
         height=v["height"],
         fps=media.fps(v),
         duration_seconds=media.duration(info),
+        video_seconds=media.video_seconds(v, info),
         tracks=[s.get("codec_name") for s in info["streams"]],
     )
     log.info(
-        "%s %sx%s %.3f fps %s transfer=%s %.1fs %s bytes tracks=%s",
+        "%s %sx%s %.3f fps %s transfer=%s %.1fs %s tracks=%s",
         v["codec_name"],
         v["width"],
         v["height"],
@@ -282,10 +296,12 @@ def decide(path, info, config, temp, metrics=None):
         v.get("pix_fmt"),
         v.get("color_transfer"),
         media.duration(info),
-        info["format"]["size"],
+        history.size(int(info["format"]["size"])),
         [s.get("codec_name") for s in info["streams"]],
     )
     if not can_encode(v, e):
+        if rate := media.stream_rate(v):
+            metrics["video_kbps"] = rate / 1000
         return None, "encoding disabled or outside supported encode formats", None
     metrics["encode_bit_depth"] = 10 if e["pixel_format"] == "yuv420p10le" else 8
     metrics["keyint_frames"] = media.keyframes(info, e)
@@ -293,13 +309,22 @@ def decide(path, info, config, temp, metrics=None):
     if scale:
         metrics.update(search_width=scale.width, search_height=scale.height)
         log_event(
-            "scale", "Testing %sx%s against a scaled reference", *scale, video_filter=scale.filter
+            "scale",
+            "Testing %sx%s against a scaled reference",
+            *scale,
+            video_filter=scale.filter,
+            search_width=scale.width,
+            search_height=scale.height,
         )
     stage("bitrate")
     kbps, retained = media.budget(path, info, v, config["media"])
     metrics.update(video_kbps=kbps, estimated_retained_bytes=round(retained))
     total = int(info["format"]["size"])
-    log.info("Video kbps=%s estimated retained bytes=%d", kbps or "unknown", retained)
+    if not kbps and 0 < retained < total:
+        metrics["estimated_input_video_kbps"] = media.video_kbps(
+            total - retained, metrics["video_seconds"]
+        )
+    log.info("Video kbps=%s estimated retained %s", kbps or "unknown", history.size(retained))
     base = e["baseline_vmaf"]
     metrics["target_vmaf"] = base
     metrics["max_video_kbps"] = e.get("max_video_kbps", 0)
@@ -315,14 +340,15 @@ def decide(path, info, config, temp, metrics=None):
             sample_vmaf=result["vmaf"],
             search_crf=result["crf"],
             predicted_bytes=round(result["predicted_encode_size"] + retained),
-            predicted_video_kbps=result["predicted_encode_size"]
-            * 8
-            / (1000 * media.video_seconds(v, info)),
+            predicted_video_bytes=result["predicted_encode_size"],
+            predicted_video_kbps=media.video_kbps(
+                result["predicted_encode_size"], metrics["video_seconds"]
+            ),
             predicted_encode_seconds=result["predicted_encode_seconds"],
         )
 
     record_prediction(best, base)
-    savings = estimate(best, retained, total, base)
+    savings = estimate(best, retained, total, base, e["min_savings"])
     if savings < e["min_savings"]:
         return None, "insufficient whole-file savings", None
     if average_limit:
@@ -334,7 +360,7 @@ def decide(path, info, config, temp, metrics=None):
                 result = search(path, e, target, temp, scale)
                 if not result or result["vmaf"] < target:
                     continue
-                if estimate(result, retained, total, target) < e["min_savings"]:
+                if estimate(result, retained, total, target, e["min_savings"]) < e["min_savings"]:
                     continue
                 record_prediction(result, target)
             rate = metrics["predicted_video_kbps"]
@@ -369,7 +395,7 @@ def decide(path, info, config, temp, metrics=None):
         if auto:
             other = search(path, e, target, temp, scale)
             if other and other["vmaf"] >= target:
-                gain = estimate(other, retained, total, target) - savings
+                gain = estimate(other, retained, total, target, e["min_savings"]) - savings
                 if gain >= e["min_extra_savings"]:
                     record_prediction(other, target)
                     return other["crf"], f"VMAF {target}, additional {gain:.2f}% savings", scale

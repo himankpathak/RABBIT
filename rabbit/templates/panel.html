@@ -6,10 +6,28 @@
 {% endif %}
 {% endmacro %}
 {% macro metric(label,value) %}<div><small>{{ label }}</small><strong>{{ value }}</strong></div>{% endmacro %}
+{% macro size_metric(label, bytes, rate, approximate=false, measured=false) %}
+<div>
+  <small>{{ label }}</small>
+  <strong>{{ bytes|default(none)|size }}</strong>
+  {% if rate is number %}
+    <small>{% if measured %}Average {{ rate|round(1) }}{% else %}{{ '≈ ' if approximate else '' }}{{ rate|round|int }}{% endif %} kbps video</small>
+  {% endif %}
+</div>
+{% endmacro %}
+{% macro live_sizes(item, searching=false) %}
+  {% set rate = item.video_kbps or item.estimated_input_video_kbps %}
+  {{ size_metric('Input size', item.input_bytes, rate, not item.video_kbps) }}
+  {% if item.action == 'copy' or item.stage == 'copy' %}
+    {{ size_metric('Est. output', item.input_bytes, rate, not item.video_kbps) }}
+  {% else %}
+    {{ size_metric('Last estimate' if searching else 'Est. output', item.predicted_bytes, item.predicted_video_kbps) }}
+  {% endif %}
+{% endmacro %}
 {% macro log(entries) %}
 <div class="journal">
 {% for r in entries %}
-  <details><summary><time datetime="{{ r.timestamp }}" title="{{ r.timestamp|localtime }}">{{ r.timestamp|localtime('%H:%M:%S') }}</time><span>{{ r.message|truncate(170) }}</span>{{ icon('chev') }}</summary>
+  <details><summary><time datetime="{{ r.timestamp }}" title="{{ r.timestamp|localtime }}">{{ r.timestamp|localtime('%H:%M:%S') }}</time><span>{{ r|log_message|truncate(170) }}</span>{{ icon('chev') }}</summary>
     <pre>{{ r|tojson(indent=2) }}</pre>
   </details>
 {% else %}<p class="empty">No events recorded yet.</p>{% endfor %}
@@ -111,8 +129,8 @@
       <h1>{{ current.source|filename }}</h1>
       {{ paths(current) }}
       <p class="sub">{% if current.duration_seconds %}{{ current.duration_seconds|duration }} · {% endif %}{% if current.height %}{{ current.height }}p · {{ current.source_codec|upper }}{% if current.crf != none and current.crf is defined %} → AV1{% if current.encode_bit_depth %} · {{ current.encode_bit_depth }}-bit{% endif %}{% endif %} · {% endif %}{{ current.profile|profile_name }}{% if current.preset is defined %} · P{{ current.preset }}{% endif %}{% if current.max_video_kbps and current.stage in ("search", "encode") %} · SVT cap {{ current.max_video_kbps }} kbps{% endif %}</p>
-      {% if current.max_average_video_kbps and current.stage in ('search','encode','validation') %}
-      <p class="sub">Video average limit {{ current.max_average_video_kbps }} kbps{% if current.predicted_video_kbps is number %} · {{ 'Previous estimate' if search else 'Estimate' }} {{ current.predicted_video_kbps|round|int }} kbps{% endif %}</p>
+      {% if current.max_average_video_kbps and current.action != 'copy' and current.stage in ('search','encode','validation') %}
+      <p class="sub">Video average limit {{ current.max_average_video_kbps }} kbps</p>
       {% endif %}
     </div>
     <button class="btn" data-size="sm" data-variant="outline" data-job="{{ current.trace_id }}" aria-label="View active job log">{{ icon('logs') }}<span class="long">View log</span></button>
@@ -122,17 +140,16 @@
   {% endif %}
   {% if search %}
   <div class="line search">
-    <b>Attempt {{ search.attempt }} · {{ search.phase }}{% if search.sample %} sample {{ search.sample }} of {{ search.total }}{% endif %}</b>
+    <b>Attempt {{ search.attempt }} · {{ search.phase }}{% if search.sample %} sample {{ search.sample }} of {{ search.total }}{% endif %}{% if search.crf is number %} · CRF {{ search.crf }}{% endif %}</b>
     <span class="end">{{ elapsed|duration }} active</span>
   </div>
   <progress {% if search.total %}max="{{ search.total }}" value="{{ search.completed }}"{% endif %} aria-label="Samples scored for this CRF"></progress>
   <div class="stats">
-    {{ metric('Input size',current.input_bytes|size) }}
+    {{ live_sizes(current, true) }}
     {{ metric('VMAF target',search.target) }}
-    {{ metric('Testing CRF',search.crf if search.crf is number else '—') }}
-    {{ metric('Last mean VMAF',search.mean|round(2) if search.mean is number else '—') }}
+    {{ metric('Last mean VMAF',search.mean|round(2) if search.mean is number else 'Pending') }}
   </div>
-  <p class="sub search-age">Last progress {{ search_age|duration }} ago{% if search.mean_crf is number %} · Last mean from CRF {{ search.mean_crf }}{% endif %}</p>
+  <p class="sub search-age">Last progress {{ search_age|duration }} ago{% if search.mean_crf is number %} · Last result from CRF {{ search.mean_crf }}{% endif %}</p>
   {% else %}
   <div class="line">
     {% if percent != none %}<b>{{ percent }}%</b>{% if current.encode_fps and control != 'suspended' %}<span>· {{ current.encode_fps }} fps</span>{% endif %}{% endif %}
@@ -140,10 +157,9 @@
   </div>
   <progress max="100" {% if percent != none %}value="{{ percent }}"{% endif %} aria-label="Current stage"></progress>
   <div class="stats">
-    {{ metric('Input size',current.input_bytes|size) }}
-    {{ metric('Est. output',current.predicted_bytes|default(none)|size if current.stage != 'copy' else '—') }}
-    {{ metric('Sample VMAF',current.sample_vmaf|round(2) if current.sample_vmaf else '—') }}
-    {{ metric('CRF',current.crf if current.crf is number else '—') }}
+    {{ live_sizes(current) }}
+    {{ metric('Sample VMAF',current.sample_vmaf|round(2) if current.sample_vmaf else 'N/A') }}
+    {{ metric('CRF',current.crf if current.crf is number else 'N/A') }}
   </div>
   {% endif %}
 {% else %}
@@ -162,7 +178,7 @@
 <div class="heading"><h2>Up next <span class="count">{{ pager.total }}</span></h2><button data-view="queue">View queue {{ icon('chev') }}</button></div>
 {% elif view == 'queue' %}
 <div class="queue-top">
-  <div><h1>Queue</h1><small>One file at a time</small></div>
+  <h1>Queue</h1>
   <div class="queue-pages">
     <small id="count" aria-live="polite">{% if pager.total %}{{ pager.first }}–{{ pager.last }} of {{ pager.total }}{% else %}0 files{% endif %}</small>
     {{ controls() }}
@@ -200,10 +216,10 @@
     <span class="info"><span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}<small>{{ j.timestamp|localtime }}</small></span>
     <span class="tag {{ j.label }}">{{ j.label }}</span>
     <span class="duration">{{ j.elapsed_seconds|duration }}</span>
-    <span class="saving">{% if j.saved_bytes is number %}{{ j.saved_bytes|abs|size }} {{ 'less' if j.saved_bytes >= 0 else 'more' }}{% else %}—{% endif %}</span>
+    <span class="saving">{% if j.saved_bytes is number %}{{ j.saved_bytes|abs|size }} {{ 'less' if j.saved_bytes >= 0 else 'more' }}{% else %}N/A{% endif %}</span>
     {{ icon('chev') }}
   </button>
-{% else %}<p class="empty">Completed jobs and errors will appear here.</p>{% endfor %}
+{% else %}<p class="empty">No recent jobs.</p>{% endfor %}
 </div>
 {% elif view == 'history' %}
 <div class="history">
@@ -219,14 +235,14 @@
     <div id="results">
       <small id="count" aria-live="polite">{% if pager.total %}{{ pager.first }}–{{ pager.last }} of {{ pager.total }}{% else %}0 jobs{% endif %}</small>
       {{ controls() }}
-      <div id="jobs">
+      <div id="jobs"><div class="job-rows">
       {% for j in jobs %}
         <button data-job="{{ j.trace_id }}" data-label="{{ j.label }}" {% if j == job %}aria-current="true"{% endif %}>
           <span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}
           <small>{{ j.label }} · {{ j.elapsed_seconds|duration }} · {{ j.timestamp|localtime('%m-%d %H:%M') }}</small>
         </button>
       {% else %}<p id="empty" class="empty">{{ 'No matching jobs.' if request.args.get('q') or request.args.get('outcome') else 'No jobs recorded yet.' }}</p>{% endfor %}
-      </div>
+      </div></div>
     </div>
   </aside>
   <section id="details">
@@ -243,4 +259,3 @@
 </article>
 {% endif %}
 </div>
-<div class="footer"><span>Live data · {{ timezone }}</span><span>RABBIT</span></div>

@@ -129,7 +129,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(web.localtime("2026-07-01T02:30:00Z"), "2026-06-30 · 19:30 PDT")
         self.assertEqual(web.localtime("2026-11-01T08:30:00Z"), "2026-11-01 · 01:30 PDT")
         self.assertEqual(web.localtime("2026-11-01T09:30:00Z"), "2026-11-01 · 01:30 PST")
-        self.assertEqual(web.localtime("invalid"), "—")
+        self.assertEqual(web.localtime("invalid"), "N/A")
         entry = {
             "timestamp": "2026-01-02T02:03:04+00:00",
             "trace_id": "example",
@@ -161,6 +161,9 @@ class DashboardTests(unittest.TestCase):
                 "started": time.time() - 9,
                 "input_bytes": 100,
                 "stage": "encode",
+                "video_kbps": 8888,
+                "predicted_video_kbps": 4321,
+                "predicted_bytes": 55000000,
                 "height": 1080,
                 "crf": 32,
                 "encode_bit_depth": 8,
@@ -179,6 +182,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("AV1 · 8-bit", masked)
         self.assertIn("32%", masked)
         self.assertIn("1m 40s", masked)
+        for panel in (html, masked):
+            self.assertIn("8888 kbps video", panel)
+            self.assertIn("55.0 MB", panel)
+            self.assertIn("4321 kbps video", panel)
         self.assertIn(web.video_label("a"), masked)
         self.assertNotIn("private", masked)
         self.assertNotIn('class="art"', html)
@@ -239,6 +246,36 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn("SVT cap", html)
             self.assertNotIn("Average 8123 kbps", html)
             self.assertEqual("private.mkv" in html, bool(live))
+
+    def test_history_video_rates_use_media_duration_and_exclude_other_streams(self):
+        job = {
+            "trace_id": "old",
+            "event": "done",
+            "source": "file.mp4",
+            "action": "encode",
+            "input_bytes": 110_000_000,
+            "output_bytes": 60_000_000,
+            "estimated_retained_bytes": 10_000_000,
+            "duration_seconds": 100,
+            "elapsed_seconds": 750,
+        }
+        path = self.root / "encoder-2026-01-02.jsonl"
+        path.write_text(json.dumps(job))
+        for query in ("view=history", "view=detail&job=old&live=1"):
+            html = self.panel(query)
+            self.assertIn("≈ 8000 kbps video", html)
+            self.assertIn("≈ 4000 kbps video", html)
+        job.update(video_seconds=80, output_video_kbps=4912.3)
+        path.write_text(json.dumps(job))
+        html = self.panel("view=history")
+        self.assertIn("≈ 10000 kbps video", html)
+        self.assertIn("Average 4912.3 kbps video", html)
+        job.update(action="copy", output_bytes=109_000_000, output_video_kbps=None)
+        path.write_text(json.dumps(job))
+        self.assertEqual(self.panel("view=history").count("≈ 10000 kbps video"), 2)
+        del job["estimated_retained_bytes"]
+        path.write_text(json.dumps(job))
+        self.assertNotIn("kbps video", self.panel("view=history"))
 
     def test_recent_events_across_daily_files(self):
         paths = []
@@ -370,6 +407,51 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(label, self.panel(f"view=history&q={label}"))
         self.assertIn("1–10 of 140", self.panel("view=history&outcome=Encoded"))
         self.assertIn("Rainforest", self.panel("view=history&live=1&page=20"))
+
+    def test_older_job_keeps_decisions_after_technical_log_rolls_over(self):
+        common = {
+            "trace_id": "trace",
+            "source": "/library/private/movie.mp4",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "input_bytes": 2_000_000_000,
+            "profile": "live",
+        }
+        rows = [
+            dict(common, event="detected"),
+            dict(common, event="profile", preset=4, tune=0, route="default"),
+            dict(common, event="search", target_vmaf=97),
+            dict(common, event="sample", sample={"crf": 22, "vmaf": 96.7}),
+            dict(common, event="sample", sample={"crf": 21.5, "vmaf": 97.09}),
+        ]
+        rows.extend([dict(common, event="search_progress", message="Scoring")] * 220)
+        rows.extend(
+            [
+                dict(
+                    common,
+                    event="decision",
+                    action="encode",
+                    target_vmaf=97,
+                    crf=21.5,
+                    sample_vmaf=97.09,
+                    predicted_bytes=1_500_000_000,
+                ),
+                dict(common, event="command", message="Starting ffmpeg"),
+                dict(common, event="done", action="encode", crf=21.5, output_bytes=1_400_000_000),
+            ]
+        )
+        path = self.root / "encoder-2026-01-01.jsonl"
+        path.write_text("\n".join(map(json.dumps, rows)))
+        for query in ("view=history&live=1", "view=detail&job=trace"):
+            html = self.panel(query)
+            main, technical = html.split('<details id="technical-log">')
+            self.assertIn("2 CRF tests", main)
+            self.assertIn("1.50 GB estimated", main)
+            self.assertIn("CRF 21.5", main)
+            self.assertNotIn("Starting ffmpeg", main)
+            if "live=1" in query:
+                self.assertIn("Starting ffmpeg", technical)
+            else:
+                self.assertNotIn("private", html)
 
     def test_masked_job_is_consistent_and_free_text_is_private(self):
         private = "/watch/private/film.mkv"

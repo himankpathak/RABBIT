@@ -430,6 +430,7 @@ class Decisions(unittest.TestCase):
         worker.check_video_bitrate(None, self.info, 0, metrics, average_limit=8000)
         self.assertEqual(metrics["output_video_kbps"], 8000)
         del self.video["bit_rate"]
+        self.video["tags"] = {"BPS": "1000000"}  # copied input tag cannot verify the output
         with (
             patch("rabbit.media.packet_bytes", return_value=10_000_001),
             self.assertRaises(media.Review),
@@ -1032,7 +1033,14 @@ class RealMedia(unittest.TestCase):
             self.assertGreater(done[0]["elapsed_seconds"], 0)
             self.assertGreaterEqual(done[0]["sample_vmaf"], done[0]["target_vmaf"])
             self.assertTrue(done[0]["decode_checked"])
-            self.assertGreater(done[0]["output_video_kbps"], 0)
+            packets = media.packet_bytes(out)
+            seconds = media.video_seconds(media.main_video(info), info)
+            self.assertAlmostEqual(done[0]["output_video_kbps"], packets * 8 / seconds / 1000, delta=0.01)
+            self.assertAlmostEqual(
+                done[0]["predicted_video_kbps"],
+                done[0]["predicted_video_bytes"] * 8 / done[0]["video_seconds"] / 1000,
+            )
+            self.assertLess(done[0]["output_video_kbps"], out.stat().st_size * 8 / seconds / 1000)
             self.assertLessEqual(done[0]["output_video_kbps"], 8000)
             self.assertLessEqual(done[0]["predicted_video_kbps"], 8000)
             self.assertNotIn("output_video_kbps", done[1])

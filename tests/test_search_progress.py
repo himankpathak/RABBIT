@@ -32,12 +32,16 @@ class SearchProgressTests(unittest.TestCase):
             )
             self.assertEqual(event.call_args.kwargs["sample_vmaf"], 91.22)
             self.assertEqual(progress.fields["completed"], 1)
-            progress("stdout", '{"type":"sample-encode-done","crf":37.5,"vmaf":92.8}')
+            progress(
+                "stdout",
+                '{"type":"sample-encode-done","crf":37.5,"vmaf":92.8,"predicted_encode_size":3000000}',
+            )
             progress("stderr", "[INFO ab_av1::command::sample_encode] encoding sample 1/4 crf 23")
             self.assertEqual(progress.fields["attempt"], 2)
             self.assertEqual(progress.fields["completed"], 0)
             self.assertEqual(progress.fields["mean_crf"], 37.5)
             self.assertEqual(progress.fields["mean"], 92.8)
+            self.assertEqual(progress.fields["video_bytes"], 3000000)
             self.assertNotIn("private", repr(event.call_args_list))
             self.assertNotIn("private", repr(monitor._active))
             policy.SearchProgress(94)
@@ -82,6 +86,10 @@ sys.exit(1)
                 "input_bytes": 1000000000,
                 "stage": "search",
                 "max_average_video_kbps": 8000,
+                "video_kbps": 12800,
+                "video_seconds": 100,
+                "duration_seconds": 110,
+                "estimated_retained_bytes": 25000000,
                 "predicted_video_kbps": 9140,
                 "search": {
                     "updated": now - 65,
@@ -94,6 +102,7 @@ sys.exit(1)
                     "completed": 2,
                     "mean_crf": 37.5,
                     "mean": 92.8,
+                    "video_bytes": 90000000,
                 },
             }
             (state / "status.json").write_text(json.dumps({"updated": now, "current": active}))
@@ -104,10 +113,21 @@ sys.exit(1)
                     response = client.get(f"/panel?live={live}")
                     html = response.get_data(as_text=True)
                     self.assertIn("Video average limit 8000 kbps", html)
-                    self.assertIn("Previous estimate 9140 kbps", html)
+                    self.assertIn("12800 kbps video", html)
+                    self.assertIn("115.0 MB", html)
+                    self.assertIn("7200 kbps video", html)
+                    self.assertNotIn("9140 kbps", html)
                     self.assertIn("Attempt 2 · Encoding sample 3 of 4", html)
                     self.assertIn('max="4" value="2"', html)
                     self.assertIn("Last progress 1m 05s ago", html)
-                    self.assertIn("Last mean from CRF 37.5", html)
+                    self.assertIn("Last result from CRF 37.5", html)
                     self.assertIn("92.8", html)
                     self.assertEqual("private.mkv" in html, bool(live))
+
+                active["search"] = {"target": 96, "attempt": 1, "phase": "Preparing", "updated": now}
+                active["predicted_bytes"] = 500_000_000
+                (state / "status.json").write_text(json.dumps({"updated": now, "current": active}))
+                html = client.get("/panel").get_data(as_text=True)
+                self.assertIn("12800 kbps video", html)
+                self.assertNotIn("9140 kbps", html)
+                self.assertNotIn("500.0 MB", html)

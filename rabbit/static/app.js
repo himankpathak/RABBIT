@@ -113,8 +113,8 @@ async function load(page, job, refresh = false, pageNumber) {
         for (const row of fragment.content.querySelectorAll('details')) {
           if (expanded.has(row.textContent)) row.open = true
         }
-        const expand = fragment.content.querySelector('#expand')
-        if (expand && fragment.content.querySelector('details[open]')) expand.textContent = 'Collapse all'
+        const technical = fragment.content.querySelector('#technical-log')
+        if (technical && $('technical-log')?.open) technical.open = true
       }
       if (panel.firstElementChild?.isEqualNode(fragment.content.firstElementChild)) return
     }
@@ -263,12 +263,6 @@ document.addEventListener('click', e => {
     else navigate('history', b.dataset.job)
   }
   if (b.id === 'back') document.querySelector('.history').classList.remove('inspecting')
-  if (b.id === 'expand') {
-    const items = [...document.querySelectorAll('details')]
-    const open = items.some(d => !d.open)
-    items.forEach(d => d.open = open)
-    b.textContent = open ? 'Collapse all' : 'Expand all'
-  }
   if (!masked && b.dataset.edit) {
     const row = b.closest('.row')
     const output = row.querySelector('[data-relative]')
@@ -316,7 +310,13 @@ dialog.querySelector('form').onsubmit = async e => {
 const settingsEditor = $('settings-editor')
 const settingsText = $('settings-text')
 const settingsMessage = $('settings-message')
-let revision, settingsRequest
+let revision, settingsRequest, toastTimer
+
+function showToast(message) {
+  clearTimeout(toastTimer)
+  $('toast').textContent = message
+  toastTimer = setTimeout(() => { $('toast').textContent = '' }, 7000)
+}
 
 function settingsStatus(message, error = false) {
   settingsMessage.classList.toggle('error', error)
@@ -351,9 +351,14 @@ async function exchangeSettings(save) {
     const data = await response.json()
     if (!response.ok) throw new Error(data.error)
     if (settingsRequest !== controller) return
+    if (save) {
+      closeSettings()
+      showToast(data.pending ? 'Settings saved. Restart RABBIT to apply changes.' : 'Settings saved.')
+      return
+    }
     revision = data.revision
     settingsText.value = data.text
-    settingsStatus(data.pending ? 'Saved. Restart RABBIT to apply changes.' : save ? 'Saved. Settings are up to date.' : '')
+    settingsStatus(data.pending ? 'Restart RABBIT to apply changes.' : '')
   } catch (error) {
     if (settingsRequest === controller) settingsStatus(error.message, true)
   } finally {
@@ -365,6 +370,7 @@ async function exchangeSettings(save) {
 
 if ($('settings')) $('settings').onclick = () => {
   if (masked) return
+  $('toast').textContent = ''
   settingsEditor.showModal()
   exchangeSettings(false)
 }

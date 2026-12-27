@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
-from . import library, monitor, settings
+from . import library, media, monitor, settings, timeline
+from .history import duration, size
 
 app = Flask(__name__)
 # RABBIT runs a single web worker. Restarting it expires all sign-ins.
@@ -115,32 +116,20 @@ def private(response):
 def localtime(value, fmt="%Y-%m-%d · %H:%M %Z"):
     """Convert stored UTC timestamps only for display, including older log entries."""
     if not isinstance(value, str):
-        return "—"
+        return "N/A"
     try:
         when = datetime.fromisoformat(value)
     except ValueError:
-        return "—"
+        return "N/A"
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
     return when.astimezone(TIMEZONE).strftime(fmt)
 
 
-@app.template_filter("duration")
-def duration(seconds):
-    seconds = max(0, int(seconds or 0))
-    hours, minutes = divmod(seconds // 60, 60)
-    if hours:
-        return f"{hours}h {minutes:02}m"
-    return f"{minutes}m {seconds % 60:02}s" if minutes else f"{seconds}s"
-
-
-@app.template_filter("size")
-def size(n):
-    if n is None:
-        return "—"
-    if abs(n) < 1e6:
-        return f"{n / 1000:.1f} KB" if abs(n) >= 1000 else f"{n} B"
-    return f"{n / 1e9:.2f} GB" if abs(n) >= 1e9 else f"{n / 1e6:.1f} MB"
+app.add_template_filter(duration)
+app.add_template_filter(size)
+app.add_template_filter(timeline.profile_name)
+app.add_template_filter(timeline.log_message)
 
 
 @app.template_filter("media_path")
@@ -151,11 +140,6 @@ def media_path(path):
 @app.template_filter("filename")
 def filename(path):
     return Path(path).name
-
-
-@app.template_filter("profile_name")
-def profile_name(name):
-    return {"live": "VQ", "grain": "Film grain", "anime": "Anime"}.get(name, name)
 
 
 def records(path):
@@ -236,16 +220,16 @@ def remove_history(paths, kind, key):
 def events(paths, trace=None):
     rows = deque()
     for path in paths:
-        day = deque(maxlen=200)
+        day = deque(maxlen=None if trace else 200)
         for row in records(path):
             if trace is None or row.get("trace_id") == trace:
                 day.append(row)
         rows.extendleft(reversed(day))
-        if len(rows) >= 200 or (
+        if (not trace and len(rows) >= 200) or (
             trace and any(r.get("event") in ("detected", "retry") for r in day)
         ):
             break
-    return list(rows)[-200:]
+    return list(rows) if trace else list(rows)[-200:]
 
 
 def pagination(total, *, size, page=None):
@@ -327,6 +311,24 @@ def history_page(jobs, selected, masked):
     return jobs[pager["offset"] : pager["last"]], pager
 
 
+def history_bitrates(job):
+    """Fill gaps in older logs using media duration and the retained non-video size."""
+    seconds = job.get("video_seconds") or job.get("duration_seconds")
+    retained = job.get("estimated_retained_bytes")
+    if not seconds or seconds <= 0 or retained is None or retained < 0:
+        return job
+
+    job = job.copy()
+    for side, field in (("input", "video_kbps"), ("output", "output_video_kbps")):
+        if side == "output" and job.get("action") != "encode":
+            continue
+        total = job.get(f"{side}_bytes")
+        estimate = f"estimated_{side}_video_kbps"
+        if total and total > retained and not job.get(field) and not job.get(estimate):
+            job[estimate] = media.video_kbps(total - retained, seconds)
+    return job
+
+
 def video_label(job_id):
     """Build a repeatable fictional filename without using any part of the real path."""
     rng = random.Random(job_id)
@@ -406,6 +408,7 @@ def masked_event(row, job_ids):
         "input_bytes",
         "output_bytes",
         "saved_bytes",
+        "video_kbps",
         "predicted_video_kbps",
         "output_video_kbps",
         "max_video_kbps",
@@ -505,7 +508,21 @@ def panel():
         if jobs and not inspecting_live and not any(j["trace_id"] == selected for j in jobs):
             selected = jobs[0]["trace_id"]
     job = next((r for r in jobs if r["trace_id"] == selected), None)
-    rows = events(paths, selected) if job or inspecting_live or view == "logs" else []
+    rows, steps = [], []
+    if view == "logs":
+        rows = events(paths)
+    elif view in ("history", "detail") and (job or inspecting_live):
+        rows = events(paths, selected)
+        if job:
+            job = history_bitrates(job)
+        steps = timeline.build(rows, job or current, masked)
+    stages = {}
+    for row in rows:
+        if row.get("event") == "command_exit" and row.get("stage"):
+            key = "passthrough" if row["stage"] == "copy" else row["stage"]
+            stages[key] = stages.get(key, 0) + row.get("seconds", 0)
+    truncated = len(rows) > 200
+    rows = rows[-200:]
     if masked:
         if current:
             current = masked_job(current)
@@ -520,12 +537,16 @@ def panel():
             r["trace_id"]: r["job_id"] for r in rows if r.get("trace_id") and r.get("job_id")
         }
         rows = [masked_event(row, job_ids) for row in rows]
-    stages = {}
-    for row in rows:
-        if row.get("event") == "command_exit" and row.get("stage"):
-            key = "passthrough" if row["stage"] == "copy" else row["stage"]
-            stages[key] = stages.get(key, 0) + row["seconds"]
     search = current.get("search") if current and current.get("stage") == "search" else None
+    if search:
+        # A new target starts without an estimate, even if the previous target had one.
+        current = dict(current, predicted_bytes=None, predicted_video_kbps=None)
+        if search.get("video_bytes") and current.get("video_seconds"):
+            current["predicted_video_kbps"] = media.video_kbps(
+                search["video_bytes"], current["video_seconds"]
+            )
+            if current.get("estimated_retained_bytes") is not None:
+                current["predicted_bytes"] = search["video_bytes"] + current["estimated_retained_bytes"]
     elapsed = percent = eta = None
     if current:
         elapsed = (
@@ -561,6 +582,8 @@ def panel():
         history_revision=revision,
         job=job,
         rows=rows,
+        truncated=truncated,
+        steps=steps,
         stages=stages,
         percent=percent,
         eta=eta,

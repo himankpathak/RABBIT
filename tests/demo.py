@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from rabbit import monitor, web
+from rabbit import media, monitor, web
 
 TITLES = (
     "Wild Coast",
@@ -77,8 +77,14 @@ def dataset():
         "encode_fps": "24.0",
         "input_bytes": 312000000,
         "predicted_bytes": 156000000,
+        "video_kbps": 13600,
+        "predicted_video_kbps": 6667,
     }
     queue, jobs, events = [], [], []
+
+    def record(job, when, event, message, **fields):
+        events.append(dict(job, event=event, message=message, timestamp=when.isoformat(), **fields))
+
     end = datetime.now(UTC) - timedelta(hours=3)
     for i in range(250):
         series = TITLES[i % len(TITLES)]
@@ -155,29 +161,77 @@ def dataset():
             "message": f"{label} · {source}",
             "event": "done" if output else label.lower(),
         }
+        if output:
+            # Model a 192 kbps audio track. Encoding time is separate from video duration.
+            duration = round(size * 8 / (1000 * (8192 + i % 7 * 700)))
+            retained = duration * 192_000 // 8
+            result.update(
+                duration_seconds=duration,
+                video_kbps=media.video_kbps(size - retained, duration),
+                estimated_retained_bytes=retained,
+            )
+            if encoded:
+                result.update(
+                    output_video_kbps=media.video_kbps(output - retained, duration),
+                    predicted_video_kbps=media.video_kbps(int(output * 0.98) - retained, duration),
+                )
         jobs.append({**result, "label": label})
-        events.append(
-            {
-                **common,
-                "event": "detected",
-                "timestamp": start.isoformat(),
-                "message": f"Detected {source}",
-            }
-        )
         at = start
+        record(common, at, "detected", f"Detected {source}")
+        record(common, at, "started", f"Processing {source}")
         for stage, length in parts:
+            if stage == "search":
+                record(
+                    common,
+                    at,
+                    "profile",
+                    f"Profile {profile}",
+                    preset=4,
+                    tune=6 if profile == "grain" else 0,
+                )
+                record(common, at, "search", "Searching VMAF 97", target_vmaf=97)
+            elif stage == "encode":
+                crf, score = result["crf"], result["sample_vmaf"]
+                for value, mean in ((crf + 3, 95.8), (crf, score)):
+                    record(
+                        common, at, "sample", f"CRF {value}", sample={"crf": value, "vmaf": mean}
+                    )
+                record(
+                    common,
+                    at,
+                    "decision",
+                    f"Encode at CRF {crf}",
+                    action="encode",
+                    crf=crf,
+                    target_vmaf=97,
+                    sample_vmaf=score,
+                    predicted_bytes=int(output * 0.98),
+                    predicted_encode_seconds=length * 0.97,
+                    encode_bit_depth=10,
+                )
+            elif stage == "copy":
+                record(common, at, "decision", reason, action="copy", reason=reason)
             at += timedelta(seconds=length)
             stage_name = "Passthrough" if stage == "copy" else stage
-            events.append(
-                {
-                    **common,
-                    "event": "command_exit",
-                    "stage": stage,
-                    "seconds": length,
-                    "timestamp": at.isoformat(),
-                    "message": f"{source} · {stage_name} · {web.duration(length)}",
-                }
+            record(
+                common,
+                at,
+                "command_exit",
+                f"{source} · {stage_name} · {web.duration(length)}",
+                stage=stage,
+                seconds=length,
             )
+        if output:
+            if encoded:
+                record(
+                    common,
+                    at,
+                    "bitrate_check",
+                    "Checked AV1 video bitrate",
+                    predicted_video_kbps=result["predicted_video_kbps"],
+                    output_video_kbps=result["output_video_kbps"],
+                )
+            record(common, at, "published", f"Published {dest}", decode_checked=True)
         events.append(result)
         end = start - timedelta(minutes=rng.randint(5, 120))
     events.append(

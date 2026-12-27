@@ -8,13 +8,17 @@
   <p class="sub">{{ job.source_codec|default('Unknown codec')|upper }} · {{ job.profile|profile_name }}{% if job.crf is number %} · CRF {{ job.crf }}{% endif %}{% if job.sample_vmaf %} · VMAF {{ job.sample_vmaf|round(2) }}{% endif %}</p>
   <div class="stats">
     {{ metric('Total time',job.elapsed_seconds|duration) }}
-    {{ metric('Input',job.input_bytes|size) }}
-    {{ metric('Output',job.output_bytes|default(none)|size) }}
-    {{ metric('Reduction', ('%.1f%%'|format(job.saved_bytes*100/job.input_bytes)) if job.saved_bytes is number and job.input_bytes else '—') }}
+    {% set input_rate = job.video_kbps or job.estimated_input_video_kbps %}
+    {{ size_metric('Input', job.input_bytes, input_rate, not job.video_kbps) }}
+    {% if job.action == 'copy' and job.output_bytes %}
+      {{ size_metric('Output', job.output_bytes, input_rate, not job.video_kbps) }}
+    {% else %}
+      {{ size_metric('Output', job.output_bytes, job.output_video_kbps or job.estimated_output_video_kbps, not job.output_video_kbps, measured=job.output_video_kbps) }}
+    {% endif %}
+    {{ metric('Reduction', ('%.1f%%'|format(job.saved_bytes*100/job.input_bytes)) if job.saved_bytes is number and job.input_bytes else 'N/A') }}
   </div>
-  {% if job.output_video_kbps is number or (job.max_average_video_kbps and job.predicted_video_kbps is number and job.action != 'copy') %}
-  <p class="sub">AV1 video{% if job.output_video_kbps is number %} · Average {{ job.output_video_kbps|round(1) }} kbps{% endif %}
-    {% if job.predicted_video_kbps is number %} · Estimated {{ job.predicted_video_kbps|round(1) }} kbps{% endif %}
+  {% if job.predicted_video_kbps is number and job.action != 'copy' %}
+  <p class="sub">Estimated {{ job.predicted_video_kbps|round(1) }} kbps video
     {% if job.max_average_video_kbps %} · Average limit {{ job.max_average_video_kbps }} kbps{% endif %}
     {% if job.max_video_kbps %} · SVT cap {{ job.max_video_kbps }} kbps{% endif %}</p>
   {% endif %}
@@ -24,14 +28,33 @@
   <div class="segments">{% for name,t in stages.items() %}<i style="flex:{{ t }}"></i>{% endfor %}</div>
   <div class="legend">{% for name,t in stages.items() %}<span>{{ name|replace('_',' ')|capitalize }} <b>{{ t|duration if t>=1 else '<1s' }}</b></span>{% endfor %}</div>
   {% endif %}
-  {% if not masked %}
-  <div class="why"><h3>{{ 'What happened' if job.label in ('Review','Failed','Interrupted') else 'Why this result?' }}</h3>
-    <p>{{ job.error or job.reason or job.label }}</p>
-  </div>
-  {% endif %}
 {% elif inspecting_live %}
   <h1>{{ current.source|filename }}</h1>{{ paths(current) }}<p class="sub">In progress</p>
 {% endif %}
-<div class="heading"><h2>Event log</h2>{% if rows %}<button id="expand">Expand all</button>{% endif %}</div>
-{{ log(rows) }}
+{% if steps %}
+<div class="heading"><h2>Job timeline</h2></div>
+<ol class="timeline">
+  {% for step in steps %}
+  <li class="{{ step.tone }}">
+    <time datetime="{{ step.time }}" title="{{ step.time|localtime }}">{{ step.time|localtime('%H:%M:%S') }}</time>
+    <div>
+      <strong>{{ step.title }}</strong>
+      {% if step.parts %}<p>{{ step.parts|join(' · ') }}</p>{% endif %}
+      {% if step.trials %}
+      <details>
+        <summary>{{ step.trials|length }} CRF {{ 'test' if step.trials|length == 1 else 'tests' }} {{ icon('chev') }}</summary>
+        {% for trial in step.trials %}<p>{{ trial }}</p>{% endfor %}
+      </details>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% if rows %}
+<details id="technical-log">
+  <summary>Technical log{% if truncated %} · Last 200 events{% endif %} {{ icon('chev') }}</summary>
+  {{ log(rows) }}
+</details>
+{% endif %}
 </div>

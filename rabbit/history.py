@@ -13,6 +13,23 @@ from pathlib import Path
 _job = ContextVar("job", default=None)
 
 
+def duration(seconds):
+    seconds = max(0, int(seconds or 0))
+    hours, minutes = divmod(seconds // 60, 60)
+    if hours:
+        return f"{hours}h {minutes:02}m"
+    return f"{minutes}m {seconds % 60:02}s" if minutes else f"{seconds}s"
+
+
+def size(n):
+    if n is None:
+        return "N/A"
+    for scale, unit, digits in ((1e12, "TB", 2), (1e9, "GB", 2), (1e6, "MB", 1), (1e3, "KB", 1)):
+        if abs(n) >= scale:
+            return f"{n / scale:.{digits}f} {unit}"
+    return f"{n} B"
+
+
 @contextmanager
 def job_context(**fields):
     token = _job.set(fields)

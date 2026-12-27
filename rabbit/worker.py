@@ -161,8 +161,10 @@ def recover(db, output, tmp, watch=None):
 def check_video_bitrate(path, output, limit, metrics, *, average_limit=0):
     """Enforce the average independently of SVT's optional capped CRF mode."""
     video = next(stream for stream in output["streams"] if stream["codec_type"] == "video")
-    rate = media.stream_rate(video)
+    rate = media.stream_rate(video, allow_tags=False)
+    method = "stream"
     if not rate:
+        method = "packets"
         try:
             rate = media.packet_bytes(path) * 8 / media.video_seconds(video, output)
         except (OSError, RuntimeError, ValueError, media.Review) as exc:
@@ -175,7 +177,16 @@ def check_video_bitrate(path, output, limit, metrics, *, average_limit=0):
                 level=logging.WARNING,
             )
             return
-    metrics["output_video_kbps"] = rate / 1000
+    metrics.update(output_video_kbps=rate / 1000, output_bitrate_source=method)
+    if predicted := metrics.get("predicted_video_kbps"):
+        event(
+            "bitrate_check",
+            "AV1 video %.1f kbps estimated, %.1f kbps measured (%s)",
+            predicted, rate / 1000, method,
+            predicted_video_kbps=predicted,
+            output_video_kbps=rate / 1000,
+            output_bitrate_source=method,
+        )
     if average_limit and rate > average_limit * 1000:
         raise media.Review(
             f"Encoded video averaged {rate / 1000:.1f} kbps, above the {average_limit} kbps limit."
@@ -278,7 +289,7 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
             expected_pixel_format=config["encode"]["pixel_format"],
             scale=scale,
         )
-        if (limit or average_limit) and crf is not None:
+        if crf is not None and (limit or average_limit or "predicted_video_kbps" in metrics):
             check_video_bitrate(tmp, output, limit, metrics, average_limit=average_limit)
         metrics.update(metadata_checked=m["remove_tags"], decode_checked=m["verify_decode"])
         monitor.check_interrupted()
@@ -465,10 +476,10 @@ def scan(args, cfg, db, seen, queue=None):
             trace_id = uuid.uuid4().hex
             event(
                 "retry" if row else "detected",
-                "%s %s (%d bytes)",
+                "%s %s (%s)",
                 "Retrying" if row else "Detected",
                 path,
-                signature[0],
+                history.size(signature[0]),
                 source=str(path),
                 destination=str(dest),
                 input_bytes=signature[0],
@@ -806,9 +817,9 @@ def process_queue(args, cfg, db, queue):
         job_config = with_profile(cfg, profile, "folder")
     event(
         "retry" if attempts else "detected",
-        "Queued input %s (%d bytes)",
+        "Queued input %s (%s)",
         path,
-        signature[0],
+        history.size(signature[0]),
         job_id=key,
         source=str(path),
         destination=str(dest),
@@ -886,9 +897,9 @@ def prune_cache(state, days):
                     build.rmdir()
                 event(
                     "cache_reset",
-                    "Removed expired ab-av1 cache %s (%d bytes)",
+                    "Removed expired ab-av1 cache %s (%s)",
                     build.name,
-                    size,
+                    history.size(size),
                     build_id=build.name,
                     removed_bytes=size,
                 )

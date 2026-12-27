@@ -33,6 +33,7 @@
   <div id="panel"></div>
   <noscript>Enable JavaScript to use the dashboard.</noscript>
 </main>
+<p id="toast" role="status"></p>
 <dialog id="removal" aria-labelledby="remove-title" aria-describedby="remove-file remove-note">
   <h2 id="remove-title"></h2>
   <p id="remove-file"></p>
@@ -48,7 +49,7 @@
       <h2 id="settings-title">Settings</h2>
       <button type="button" id="settings-close" class="close-dialog" aria-label="Close settings">×</button>
     </div>
-    <p>Edit your overrides or open a TOML file to replace them. Settings you leave out return to their defaults.</p>
+    <p>Omitted settings use their defaults.</p>
     <div class="tools">
       <label for="settings-text">config.local.toml</label>
       <button type="button" id="settings-download">Download</button>
