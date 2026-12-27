@@ -1,22 +1,94 @@
 # RABBIT
 
-RABBIT is a self-hosted AV1 video encoder. It queues folders you choose, tests sample clips with ab-av1 and uses VMAF to choose a quality setting for each file.
+*Repeated A/B Bitrate Inspection Tool*
+
+RABBIT is a self-hosted AV1 video encoder that picks a quality setting for each video in your library.
 
 ## Get started
 
-Build the image and copy the example settings.
+Build the Docker image from the project folder.
 
 ```sh
 docker build -t rabbit:latest .
-cp .env.example .env
 ```
 
-Set the three folder paths and `WEB_PASSWORD` in `.env`. Give the container user write access to the library, state and error folders. Results default to `/library/output`.
+Choose a small folder for your first run. RABBIT only processes videos you add to the queue.
+
+For [Docker Compose](compose.yaml), copy [.env.example](.env.example) to `.env`. Set `WEB_PASSWORD`, `INPUT_PATH` (your library), `STATE_PATH` and `ERROR_PATH`. Give the container user write access to all three folders.
 
 ```sh
 docker compose up -d --pull never
 ```
 
-Open [localhost:8600](http://127.0.0.1:8600) and sign in as `admin`. Click the eye icon, choose **Add folder**, then preview and queue the files.
+If you use `docker run`, set `WEB_PASSWORD` and add `-p 127.0.0.1:8600:8080`. Mount writable folders at `/library`, `/errors` and `/state`.
 
-[Configuration](docs/configuration.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+RABBIT saves videos in `/library/output` by default. To keep the library read-only or save to another drive, [mount a separate output folder](docs/configuration.md#separate-output-mount).
+
+Open [localhost:8600](http://127.0.0.1:8600) and sign in with your password. The username defaults to `admin`. Set `WEB_USERNAME` to change it.
+
+1. Click the eye icon to show filenames, then choose **Add folder** in Overview or Queue.
+2. Select a folder under `/library`. Choose where to save the files and whether to keep the subfolders.
+3. Select **Preview scan**, check the output paths, then queue the files.
+
+Scan again when you add new videos. RABBIT skips files already queued or completed.
+
+## How it works
+
+For H.264 and H.265 videos in standard dynamic range (SDR), RABBIT encodes short clips in AV1. It uses VMAF to score how closely the clips match the original.
+
+By default, RABBIT looks for a score of at least 95 and a file size reduction of at least 20%. If the samples meet both targets, RABBIT encodes the full video in 10-bit AV1. If the samples fall short or the final encode saves too little space, RABBIT copies the original video and audio into an MP4.
+
+RABBIT tests the MP4 for decoding errors and saves it in the folder you chose. It leaves the original in place and never overwrites an existing file. [Metadata cleanup](docs/configuration.md#metadata-cleanup) is optional and off by default.
+
+If a video fails or needs review, check History and the reports in `/errors`. The original stays in your library.
+
+## Dashboard
+
+The dashboard refreshes every five seconds by default. In Queue, choose **Edit job** to change the destination folder, filename or encoding profile before the job starts. During an encode, you can pause and resume without losing progress as long as RABBIT stays running.
+
+Search History by filename or folder to see how long each job took, how much space it saved and why RABBIT chose **Encoded** or **Passthrough**. Passthrough keeps the original video and audio streams in the output MP4. Keep `/state` between upgrades to preserve the queue, history and logs.
+
+## Configuration
+
+For local overrides, copy [config.local.example.toml](config.local.example.toml) to `config.local.toml` and edit the values you need. Uncomment the `config.local.toml` mount in [compose.yaml](compose.yaml) and run `docker compose up -d --pull never` again.
+
+[config.toml](config.toml) lists the defaults. The [configuration guide](docs/configuration.md) covers nested folders, encoding profiles, video quality and file size.
+
+## Down the Rabbit Hole
+
+I’ve always been interested in video production and the shift from film to digital. I like digging into details like why a smooth sky sometimes turns into bands of color after compression, or how Dolby Digital and DTS encode surround sound.
+
+When I started converting my library to AV1, I’d encode the same scene a few times to pick a CRF (the encoder’s quality setting). I enjoyed comparing the results, but doing that for every video took too long.
+
+I built RABBIT to run those comparisons for me. I’ve been using it for a while and wanted to share it with anyone working through a large library.
+
+## Contributing
+
+Issues and pull requests are welcome. If a video scores well but looks bad, include the settings you used and describe what you see. Remove private filenames and paths from any logs you share.
+
+<details>
+<summary>Local tests and demo</summary>
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run the tests from the project folder.
+
+```sh
+uv sync --locked
+uv run --locked -m unittest discover
+```
+
+For the media tests, install the tools in the [Dockerfile](Dockerfile) and run `MEDIA_TESTS=1 uv run --locked -m unittest discover`.
+
+To try the dashboard with sample data, run `uv run --locked -m tests.demo`. Sign in at [localhost:8080](http://127.0.0.1:8080) with `demo` for both the username and password. This demo simulates the queue and history. Folder imports require the worker.
+
+For local development, [mount the source with Compose](docs/configuration.md#development-with-docker) or [run without Docker](docs/configuration.md#run-without-docker).
+
+</details>
+
+## Credits
+
+- [ab-av1](https://github.com/alexheretic/ab-av1) by Alex Butler finds a CRF for each video.
+- [VMAF](https://github.com/Netflix/vmaf) by Netflix scores the samples against the original.
+- [SVT-AV1-HDR](https://github.com/juliobbv-p/SVT-AV1-HDR) by juliobbv-p is the [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) fork RABBIT uses to encode video.
+- [QuickFatHedgehog’s FFmpeg builds](https://github.com/QuickFatHedgehog/FFmpeg-Builds-SVT-AV1-HDR) include SVT-AV1-HDR.
+
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [FFmpeg licensing](https://ffmpeg.org/legal.html)
