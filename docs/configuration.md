@@ -30,6 +30,12 @@ During a VMAF search, the bar counts samples scored for the current CRF. It star
 
 Check **Last progress** on Overview or open **Logs** for individual sample scores. After 30 seconds of silence, RABBIT checks whether ab-av1 is still running and logs how long it has been since the last update. A slow sample can take several minutes. A running process alone cannot confirm that the search is advancing.
 
+## Validation
+
+Before saving an MP4, RABBIT checks the duration, chapters, tracks, codecs, video dimensions, audio settings and any tags you asked it to remove. With `[media].verify_decode` enabled (the default), FFmpeg also decodes the video and audio to check for errors. The progress bar resets for this check.
+
+Stopping during validation discards the temporary MP4. To keep the result if it passes, choose **Stop → Finish this file and pause**.
+
 ## Logs and sample cache
 
 Set `retention_days` under `[watch]` to change the 90-day default. Older files can still use `log_retention_days`.
@@ -54,9 +60,9 @@ RABBIT clears these tags on the output file, its streams and its chapters. Remov
 Set `INPUT_PATH` to the host folder that contains your media. The dashboard shows it as `/library`. If the host folder is `/srv/media`, choose `/library/Series` to scan `/srv/media/Series`. You must select a subfolder. RABBIT never queues the whole library from the dashboard.
 
 1. Show filenames with the eye icon. Choose **Add folder** on Overview or Queue.
-2. Use **Browse** or type a full path for each folder. The output defaults to `/library/output`. Choose any writable folder under `/library`, or check **Save in an output folder inside the input folder** to use `/library/Series/output`. RABBIT creates missing destination folders when the job starts.
+2. Use **Browse** or type a full path for each folder. The input picker lists subfolders and supported videos in the current folder. The output defaults to `/library/output`. Choose any writable folder under `/library`, or check **Save in an output folder inside the input folder** to use `/library/Series/output`. RABBIT creates missing destination folders when the job starts.
 3. Turn on **Include subfolders** to scan all levels. **Keep subfolders** preserves the layout below the selected folder. **Flat** puts every file directly in the destination.
-4. Choose **Preview scan** and check the sample paths and skipped files. Confirm the scan to add the files to Queue. New files wait for your next scan.
+4. Choose **Preview scan**. RABBIT warns about existing output files and skips them. Confirm the scan to queue the remaining videos. They can start immediately, so finish copying files before you add them.
 
 For example, scanning `/library/Series` finds `Show/Season 1/One.mkv`.
 
@@ -172,4 +178,4 @@ Run `uv run --locked python -m rabbit` from the project folder. The `WATCH_DIR` 
 
 For the older command-line batch mode, `uv run --locked python -m rabbit --once` scans the input root and profile folders directly. Set `[watch].recursive` to true to scan every subfolder and keep the layout. This command can move failed files into the error directory if the source is writable. Use a separate inbox for it.
 
-Environment variables override text and integer values under `[watch]`. For example, `SETTLE_TIME` overrides `settle_time`. If you pass `--config`, supply a complete TOML file. RABBIT skips both the project defaults and local overrides in that case.
+Environment variables override text and integer values under `[watch]`. For example, `SETTLE_TIME` overrides the optional CLI batch delay `settle_time`. If you pass `--config`, supply a complete TOML file. RABBIT skips both the project defaults and local overrides in that case.

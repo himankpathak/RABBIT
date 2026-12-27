@@ -3,10 +3,14 @@
 import json
 import logging
 import math
+import os
 import selectors
+import signal
 import subprocess
 import tempfile
+import threading
 import time
+from contextlib import contextmanager, suppress
 from fractions import Fraction
 from typing import NamedTuple
 
@@ -26,13 +30,11 @@ def run_mux(args):
     monitor.update(out_seconds=0, encode_fps=None, speed=None)
     with (
         tempfile.TemporaryFile() as errors,
-        subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=errors, text=True, errors="replace"
-        ) as proc,
+        tool_process(args, stderr=errors) as proc,
     ):
         values = {}
-        for line in proc.stdout:
-            key, _, value = line.strip().partition("=")
+        for line in stdout_lines(proc):
+            key, _, value = line.decode(errors="replace").strip().partition("=")
             values[key] = value
             if key == "progress":
                 try:
@@ -58,53 +60,106 @@ def run_mux(args):
         return subprocess.CompletedProcess(args, code, "", errors.read().decode(errors="replace"))
 
 
-def stream_command(args, progress):
-    """Drain both pipes as ab-av1 runs, retaining its exact output for the final decision."""
-    with (
-        subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc,
-        selectors.DefaultSelector() as selector,
-    ):
-        output = {"stdout": bytearray(), "stderr": bytearray()}
-        tails = {"stdout": b"", "stderr": b""}
-        for name in output:
-            selector.register(getattr(proc, name), selectors.EVENT_READ, name)
-        while selector.get_map():
-            ready = selector.select(timeout=30)
-            if not ready and proc.poll() is None:
+@contextmanager
+def tool_process(args, *, group=False, stderr=subprocess.PIPE):
+    """Keep ab-av1 and its FFmpeg children together when stopping a search."""
+    monitor.check_interrupted()
+    group = group and os.name == "posix"
+
+    def shutdown(signum, frame):
+        raise SystemExit(128 + signum)
+
+    with subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=stderr, process_group=0 if group else None
+    ) as proc:
+        # A separate process group no longer receives the launcher's worker SIGTERM.
+        forward = group and threading.current_thread() is threading.main_thread()
+        if forward:
+            previous = signal.signal(signal.SIGTERM, shutdown)
+        try:
+            yield proc
+        except BaseException:
+            if group:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            raise
+        finally:
+            if forward:
+                signal.signal(signal.SIGTERM, previous)
+
+
+def read_pipes(proc, *, timeout=None, progress=None):
+    """Drain both pipes and check for Stop even while a tool is silent."""
+    with selectors.DefaultSelector() as selector:
+        for name in ("stdout", "stderr"):
+            if pipe := getattr(proc, name):
+                selector.register(pipe, selectors.EVENT_READ, name)
+        started = last_output = last_check = time.monotonic()
+        while True:
+            if selector.get_map():
+                ready = selector.select(timeout=0.5)
+            else:
+                try:
+                    proc.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    ready = []
+            now = time.monotonic()
+            if timeout is not None and now - started >= timeout:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            if now - last_check >= 0.5:
+                monitor.check_interrupted()
+                last_check = now
+            if ready:
+                last_output = now
+            elif progress and now - last_output >= 30:
                 progress(None, "")
+                last_output = now
             for key, _ in ready:
                 name = key.data
                 chunk = key.fileobj.read1(65536)
                 if not chunk:
                     selector.unregister(key.fileobj)
-                output[name].extend(chunk)
+                yield name, chunk
+
+
+def stdout_lines(proc):
+    tail = b""
+    for _, chunk in read_pipes(proc):
+        lines = (tail + chunk).split(b"\n")
+        tail = lines.pop()
+        yield from lines
+    if tail:
+        yield tail
+
+
+def stream_command(args, progress, timeout=None):
+    with tool_process(args, group=progress is not None) as proc:
+        output = {"stdout": bytearray(), "stderr": bytearray()}
+        tails = {"stdout": b"", "stderr": b""}
+        for name, chunk in read_pipes(proc, progress=progress, timeout=timeout):
+            output[name].extend(chunk)
+            if progress:
                 lines = (tails[name] + chunk).split(b"\n")
                 tails[name] = lines.pop() if chunk else b""
                 for line in lines:
                     if line:
                         progress(name, line.decode(errors="replace").strip())
         return subprocess.CompletedProcess(
-            args, proc.wait(), *(data.decode(errors="replace") for data in output.values())
+            args, proc.returncode, *(data.decode(errors="replace") for data in output.values())
         )
 
 
 def execute(args, timeout=None, *, progress=None):
     started = time.monotonic()
     event("command", "Starting %s", args[0], command=args, timeout_seconds=timeout)
-    if progress is not None:
-        result = stream_command(args, progress)
-    elif "-progress" in args:
+    if "-progress" in args:
         result = run_mux(args)
     else:
-        result = subprocess.run(
-            args,
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf8",
-            errors="replace",
-            timeout=timeout,
-        )
+        result = stream_command(args, progress, timeout)
+    monitor.check_interrupted()
     event(
         "command_exit",
         "%s exited with code %s",
@@ -262,9 +317,9 @@ def packet_bytes(path):
     event("command", "Scanning video packets", command=cmd)
     with (
         tempfile.TemporaryFile() as errors,
-        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors) as proc,
+        tool_process(cmd, stderr=errors) as proc,
     ):
-        size = sum(int(line) for line in proc.stdout if line.strip().isdigit())
+        size = sum(int(line) for line in stdout_lines(proc) if line.strip().isdigit())
         if proc.wait() or not size:
             errors.seek(0)
             raise RuntimeError(
@@ -457,12 +512,16 @@ def validate(path, original, cfg, encoded, *, expected_pixel_format=None, scale=
             ):
                 raise Review(f"{kind} duration changed")
     if cfg["verify_decode"]:
+        monitor.update(checking_decode=True, out_seconds=0, speed=None, encode_fps=None)
         run(
             "ffmpeg",
             "-nostdin",
             "-v",
             "error",
             "-xerror",
+            "-nostats",
+            "-progress",
+            "pipe:1",
             "-i",
             path,
             "-map",
@@ -473,4 +532,5 @@ def validate(path, original, cfg, encoded, *, expected_pixel_format=None, scale=
             "null",
             "-",
         )
+        monitor.update(checking_decode=False, speed=None, encode_fps=None)
     return out

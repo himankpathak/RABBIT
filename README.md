@@ -46,9 +46,15 @@ If a video fails or needs review, check History and the reports in `/errors`. Th
 
 ## Dashboard
 
-The dashboard refreshes every five seconds by default. In Queue, choose **Edit job** to change the destination folder, filename or encoding profile before the job starts. During an encode, you can pause and resume without losing progress as long as RABBIT stays running.
+The dashboard refreshes every two seconds by default. In Queue, choose **Edit job** to change the destination folder, filename or encoding profile before the job starts. **Stop** lets you finish the current job or restart it later. During encoding or passthrough, **Pause** keeps your progress as long as RABBIT stays running.
 
-Search History by filename or folder to see how long each job took, how much space it saved and why RABBIT chose **Encoded** or **Passthrough**. Passthrough keeps the original video and audio streams in the output MP4. Keep `/state` between upgrades to preserve the queue, history and logs.
+Use the trash icon to remove a waiting job. You can add it again by scanning its folder.
+
+Search History by filename or folder to see how long each job took, how much space it saved and why RABBIT chose **Encoded** or **Passthrough**. Passthrough keeps the original video and audio streams in the output MP4.
+
+Select a job to delete its history entry, or choose **Clear history** to remove all entries across all pages. Both actions keep your videos and worker logs. RABBIT still skips completed files on the next scan.
+
+Keep `/state` between upgrades to preserve the queue, history and logs.
 
 ## Configuration
 

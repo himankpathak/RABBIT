@@ -245,6 +245,7 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
     tmp = config.get("pending", staging / "pending.mp4")
     prepared = False
     try:
+        monitor.check_interrupted()
         stage(metrics["action"])
         media.mux(path, tmp, info, config, crf, scale=scale)
         savings = (signature[0] - tmp.stat().st_size) * 100 / signature[0]
@@ -280,6 +281,7 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
         if (limit or average_limit) and crf is not None:
             check_video_bitrate(tmp, output, limit, metrics, average_limit=average_limit)
         metrics.update(metadata_checked=m["remove_tags"], decode_checked=m["verify_decode"])
+        monitor.check_interrupted()
         stage("publish")
         if stamp(path) != signature:
             raise RuntimeError("Input changed during processing")
@@ -1058,7 +1060,7 @@ def run_worker(args, cfg, parser):
         if not args.dry_run:
             prune_cache(state, w["retention_days"])
         return scan(args, cfg, db, {})
-    interval = max(1, cfg.get("dashboard", {}).get("refresh_seconds", 5))
+    interval = max(1, cfg.get("dashboard", {}).get("refresh_seconds", 2))
     queue, _stop = monitor.start(state, interval)
     previous_state = None
     last_cleanup = None

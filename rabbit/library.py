@@ -198,7 +198,7 @@ def plan(config, state, data):
     folder = library.folder(data.get("folder"))
     if action == "browse":
         folders, files = library.contents(folder)
-        return {"folders": folders, "videos": len(files)}
+        return {"folders": folders, "videos": len(files), "files": files}
     layout, recursive = data.get("layout"), data.get("recursive")
     if (
         action not in ("preview", "add")
@@ -229,7 +229,7 @@ def plan(config, state, data):
         raise ValueError("Choose an available profile.")
     counts = {"found": 0, "completed": 0, "queued": 0, "conflicts": 0, "empty": 0}
     candidates = []
-    conflicts = []
+    conflicts, existing = [], []
     with closing(sqlite3.connect((state / "jobs.sqlite3").as_uri() + "?mode=ro", uri=True)) as jobs:
         completed = {key for (key,) in jobs.execute("SELECT id FROM jobs WHERE status='done'")}
         results = {
@@ -263,7 +263,7 @@ def plan(config, state, data):
             continue
         if os.path.lexists(checked[dest.parent] / dest.name):
             counts["conflicts"] += 1
-            conflicts.append(str(dest))
+            existing.append(str(dest))
             continue
         default = config["encode"]["profile"]
         if len(source.parts) > 1:
@@ -291,17 +291,16 @@ def plan(config, state, data):
         token = hashlib.sha256(repr((selected, ready)).encode()).hexdigest()
         if action == "add":
             if not ready or data.get("token") != token:
+                if existing:
+                    raise ValueError(f"Output already exists: {base}/{existing[0]}. Preview again.")
                 raise ValueError("The folder or queue changed. Preview it again.")
             position = db.execute("SELECT coalesce(max(position),-1)+1 FROM queue").fetchone()[0]
             now = time.time()
             db.executemany(
                 """INSERT INTO queue
                 (id,name,profile,bytes,destination,profile_override,default_destination,position,added,ready_at,output_base)
-                VALUES (?1,?2,?3,?4,?5,?6,?5,?7,?8,?9,?10)""",
-                (
-                    (*row, position + i, now, now + w["settle_time"], selected)
-                    for i, row in enumerate(ready)
-                ),
+                VALUES (?1,?2,?3,?4,?5,?6,?5,?7,?8,?8,?9)""",
+                ((*row, position + i, now, selected) for i, row in enumerate(ready)),
             )
     return {
         **counts,
@@ -310,5 +309,7 @@ def plan(config, state, data):
         "count": len(ready),
         "bytes": sum(r[3] for r in ready),
         "examples": [r[4] for r in ready[:3]],
+        "existing": len(existing),
+        "existing_paths": existing[:3],
         "blocked": conflicts[:3],
     }

@@ -169,32 +169,68 @@ def records(path):
                 yield row
 
 
-def summaries(paths):
+def history_revision(jobs):
+    # Clear only the history that was present when the user opened the confirmation.
+    return hashlib.sha256(json.dumps([j["trace_id"] for j in jobs]).encode()).hexdigest()
+
+
+def logged_jobs(paths):
     """Cache terminal events only. Re-read a day when its log changes."""
+    for old in _cache.keys() - set(paths):
+        del _cache[old]
+    jobs = []
+    for path in paths:
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if path not in _cache or _cache[path][0] != stamp:
+            rows = []
+            for row in records(path):
+                state = row.get("event")
+                if state not in ("done", "review", "failed", "interrupted") or not row.get(
+                    "trace_id"
+                ):
+                    continue
+                row["label"] = (
+                    ("Encoded" if row.get("action") == "encode" else "Passthrough")
+                    if state == "done"
+                    else state.title()
+                )
+                rows.append(row)
+            _cache[path] = stamp, rows
+        jobs.extend(reversed(_cache[path][1]))
+    return jobs
+
+
+def deleted_traces():
+    try:
+        return set(json.loads((DASH / "history-deletions.json").read_bytes()))
+    except FileNotFoundError:
+        return set()
+
+
+def summaries(paths):
     with _lock:
-        for old in _cache.keys() - set(paths):
-            del _cache[old]
-        jobs = []
-        for path in paths:
-            stat = path.stat()
-            stamp = (stat.st_mtime_ns, stat.st_size)
-            if path not in _cache or _cache[path][0] != stamp:
-                rows = []
-                for row in records(path):
-                    state = row.get("event")
-                    if state not in ("done", "review", "failed", "interrupted") or not row.get(
-                        "trace_id"
-                    ):
-                        continue
-                    row["label"] = (
-                        ("Encoded" if row.get("action") == "encode" else "Passthrough")
-                        if state == "done"
-                        else state.title()
-                    )
-                    rows.append(row)
-                _cache[path] = stamp, rows
-            jobs.extend(reversed(_cache[path][1]))
-        return jobs
+        deleted = deleted_traces()
+        return [job for job in logged_jobs(paths) if job["trace_id"] not in deleted]
+
+
+def remove_history(paths, kind, key):
+    # Keep the worker log and the completed-file registry intact.
+    with _lock:
+        jobs = logged_jobs(paths)
+        deleted = deleted_traces()
+        visible = [job for job in jobs if job["trace_id"] not in deleted]
+        if kind == "all":
+            if not visible or history_revision(visible) != key:
+                raise ValueError("History changed. Refresh and try again.")
+            deleted.update(job["trace_id"] for job in visible)
+        elif any(job["trace_id"] == key for job in visible):
+            deleted.add(key)
+        else:
+            raise ValueError("This entry has already left history.")
+        deleted.intersection_update(job["trace_id"] for job in jobs)
+        DASH.mkdir(exist_ok=True)
+        settings.atomic_write(DASH / "history-deletions.json", json.dumps(sorted(deleted)).encode())
 
 
 def events(paths, trace=None):
@@ -233,7 +269,7 @@ def queue_page(view, online):
     page = 1 if view == "overview" else None
     database = DASH / "queue.sqlite3"
     if not online or not database.exists():
-        return [], pagination(0, size=size), None
+        return [], pagination(0, size=size), None, None
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
@@ -248,7 +284,8 @@ def queue_page(view, online):
         rows = db.execute(
             "SELECT *" + available + " ORDER BY position LIMIT ? OFFSET ?", (size, pager["offset"])
         ).fetchall()
-        return rows, pager, control
+        trace = db.execute("SELECT active FROM control").fetchone()[0] if control else None
+        return rows, pager, control, trace
 
 
 def live_data(view):
@@ -454,18 +491,21 @@ def panel():
     selected = request.args.get("job")
     masked = request.args.get("live") != "1"
     online, current, jobs, paths = live_data(view)
-    queue = pager = control = None
+    queue = pager = control = active_trace = None
+    revision = history_revision(jobs) if view == "history" and jobs and not masked else None
+    inspecting_live = bool(selected and current and current.get("trace_id") == selected)
     if view in ("overview", "queue"):
-        queue, pager, control = queue_page(view, online)
-        if control in ("idle", "paused"):
+        queue, pager, control, active_trace = queue_page(view, online)
+        # The heartbeat can still describe the previous job just after a claim.
+        if control and (not active_trace or current and current.get("trace_id") != active_trace):
             current = None
         jobs = jobs[:RECENT]
     elif view == "history":
         jobs, pager = history_page(jobs, selected, masked)
-        if not selected and jobs:
+        if jobs and not inspecting_live and not any(j["trace_id"] == selected for j in jobs):
             selected = jobs[0]["trace_id"]
-    rows = events(paths, selected) if selected or view == "logs" else []
     job = next((r for r in jobs if r["trace_id"] == selected), None)
+    rows = events(paths, selected) if job or inspecting_live or view == "logs" else []
     if masked:
         if current:
             current = masked_job(current)
@@ -493,7 +533,9 @@ def panel():
             - current["started"]
             - current.get("paused_seconds", 0)
         )
-    if current and current.get("stage") in ("encode", "copy") and current.get("duration_seconds"):
+    if current and current.get("duration_seconds") and (
+        current.get("stage") in ("encode", "copy") or current.get("checking_decode")
+    ):
         total = current["duration_seconds"]
         done = current.get("out_seconds", 0)
         percent = min(100, int(100 * done / total))
@@ -514,7 +556,9 @@ def panel():
         jobs=jobs,
         pager=pager,
         control=control,
-        inspecting_live=bool(current and current.get("trace_id") == selected),
+        active_trace=active_trace,
+        inspecting_live=inspecting_live,
+        history_revision=revision,
         job=job,
         rows=rows,
         stages=stages,
@@ -566,6 +610,33 @@ def import_folder():
     except OSError, sqlite3.Error:
         app.logger.exception("Cannot scan library or access queue")
         return {"error": "Check the library mount, folder permissions and worker status."}, 503
+
+
+@app.post("/remove")
+def remove():
+    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
+        abort(403)
+    data = request.get_json()
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
+        abort(400)
+    kind, key = data.get("kind"), data["id"]
+    try:
+        if kind == "queue":
+            if type(data.get("added")) not in (int, float) or not 0 <= data["added"] < 1e12:
+                abort(400)
+            monitor.remove_queued(DASH / "queue.sqlite3", key, data["added"])
+        elif kind in ("history", "all"):
+            paths = sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True)
+            remove_history(paths, kind, key)
+        else:
+            abort(400)
+    except ValueError as exc:
+        return str(exc), 409
+    except OSError, sqlite3.Error:
+        app.logger.exception("Cannot remove dashboard entry")
+        return "Cannot update the dashboard. Check the state directory.", 503
+    app.logger.info("Dashboard removal %s %s", kind, key)
+    return "", 204
 
 
 @app.post("/destination")

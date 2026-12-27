@@ -1,9 +1,11 @@
 """Dashboard and worker boundary tests, without starting a server."""
 
 import json
+import re
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -248,9 +250,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual([events[0]["message"], events[-1]["message"]], ["1-2", "2-2"])
 
     def test_large_queue_and_history(self):
-        queue, stop = monitor.start(self.root, 60)
-        self.addCleanup(queue.close)
-        self.addCleanup(stop.set)
+        queue = self.enterContext(closing(monitor.open_queue(self.root)))
         demo.seed(self.root, queue)
         self.enterContext(patch.object(web, "LOGS", self.root / "logs"))
         (self.dash / "status.json").write_text(json.dumps({"updated": time.time()}))
@@ -297,10 +297,60 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Night Sky over Iceland", logs)
         self.assertNotIn("Rainforest at Dawn S01E10", logs)
 
+    def test_removal_requires_login_live_mode_and_specific_target(self):
+        payload = {"kind": "all", "id": "unknown"}
+        self.assertEqual(web.app.test_client().post("/remove", json=payload).status_code, 401)
+        self.assertEqual(self.client.post("/remove", json=payload).status_code, 403)
+        headers = {"X-Encoder-Mode": "live"}
+        for data in ({}, {"kind": "all"}, {"kind": "queue", "id": "a"}, {"kind": "x", "id": "a"}):
+            self.assertEqual(
+                self.client.post("/remove", headers=headers, json=data).status_code, 400
+            )
+
+    def test_history_removal_preserves_logs_and_rejects_stale_clear(self):
+        log = self.root / "encoder-2026-01-02.jsonl"
+
+        def append(trace, event="done"):
+            row = {
+                "trace_id": trace,
+                "event": event,
+                "action": "copy",
+                "timestamp": "2026-01-02",
+                "source": f"{trace}.mkv",
+                "input_bytes": 1_000_000,
+                "message": f"Finished {trace}",
+            }
+            with log.open("a") as stream:
+                print(json.dumps(row), file=stream)
+
+        def remove(kind, key):
+            return self.client.post(
+                "/remove", headers={"X-Encoder-Mode": "live"}, json={"kind": kind, "id": key}
+            ).status_code
+
+        def revision():
+            filtered = self.panel("view=history&live=1&outcome=Failed")
+            return re.search(r'data-remove="all" data-key="([^"]+)"', filtered)[1]
+
+        self.enterContext(patch.object(web, "PAGE_SIZE", 1))
+        append("old")
+        append("failure", "failed")
+        self.assertNotIn("data-remove=", self.panel("view=history"))
+        self.assertEqual(remove("history", "old"), 204)
+        self.assertEqual(remove("history", "old"), 409)
+        self.assertNotIn("old.mkv", self.panel("view=detail&live=1&job=old"))
+        old_revision = revision()
+        append("new")
+        self.assertEqual(remove("all", old_revision), 409)
+        self.assertIn("new.mkv", self.panel("view=history&live=1"))
+        self.assertEqual(remove("all", revision()), 204)
+        self.assertIn("0 jobs", self.panel("view=history&live=1"))
+        self.assertIn("Finished old", self.panel("view=logs&live=1"))
+        append("later")
+        self.assertEqual([job["trace_id"] for job in web.summaries([log])], ["later"])
+
     def test_masked_queue_history_and_logs_follow_real_jobs(self):
-        queue, stop = monitor.start(self.root, 60)
-        self.addCleanup(queue.close)
-        self.addCleanup(stop.set)
+        queue = self.enterContext(closing(monitor.open_queue(self.root)))
         demo.seed(self.root, queue)
         self.enterContext(patch.object(web, "LOGS", self.root / "logs"))
         (self.dash / "status.json").write_text(json.dumps({"updated": time.time()}))
@@ -356,9 +406,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("private", self.panel("view=logs&live=1"))
 
     def test_output_changes_are_atomic_and_survive_retries(self):
-        queue, stop = monitor.start(self.root, 60)
-        self.addCleanup(queue.close)
-        self.addCleanup(stop.set)
+        queue = self.enterContext(closing(monitor.open_queue(self.root)))
         entries = [("a", "a.mkv", "live", 99, "a.mp4", 0), ("b", "b.mkv", "live", 99, "b.mp4", 1)]
         monitor.sync(queue, entries)
 
@@ -386,9 +434,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(edit("late.mp4", "Series/a.mp4"), 409)
 
     def test_profile_override_can_be_changed_and_reset_before_claim(self):
-        queue, stop = monitor.start(self.root, 60)
-        self.addCleanup(queue.close)
-        self.addCleanup(stop.set)
+        queue = self.enterContext(closing(monitor.open_queue(self.root)))
         entries = [("a", "a.mkv", "grain", 99, "a.mp4", 0)]
         monitor.sync(queue, entries)
         (self.dash / "status.json").write_text(json.dumps({"updated": time.time()}))

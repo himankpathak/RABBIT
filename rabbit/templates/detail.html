@@ -1,6 +1,8 @@
 <div id="inspector" {% if not job and not inspecting_live and not rows %}hidden{% endif %}>
 {% if job %}
-  <div class="heading"><span class="tag {{ job.label }}">{{ job.label }}</span><small>{{ job.timestamp|localtime }}</small></div>
+  <div class="heading"><span class="tag {{ job.label }}">{{ job.label }}</span><small>{{ job.timestamp|localtime }}</small>
+    {% if not masked %}<button data-remove="history" data-key="{{ job.trace_id }}" aria-label="Delete from history" title="Delete from history" aria-haspopup="dialog">{{ icon('trash') }}</button>{% endif %}
+  </div>
   <h1>{{ job.source|filename }}</h1>
   {{ paths(job) }}
   <p class="sub">{{ job.source_codec|default('Unknown codec')|upper }} · {{ job.profile|profile_name }}{% if job.crf is number %} · CRF {{ job.crf }}{% endif %}{% if job.sample_vmaf %} · VMAF {{ job.sample_vmaf|round(2) }}{% endif %}</p>

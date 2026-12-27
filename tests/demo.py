@@ -219,9 +219,13 @@ def simulate(active, state):
         )
     elapsed = 30
     while True:
-        key, name, profile, size = db.execute(
+        row = db.execute(
             "SELECT id,name,profile,bytes FROM queue ORDER BY position LIMIT 1"
         ).fetchone()
+        if not row:
+            time.sleep(1)
+            continue
+        key, name, profile, size = row
         claimed = monitor.claim(db, key, trace=active["trace_id"])
         if claimed is None:
             time.sleep(1)

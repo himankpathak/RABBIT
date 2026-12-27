@@ -63,11 +63,9 @@ class LibraryTests(unittest.TestCase):
 
     def restart(self):
         if hasattr(self, "queue"):
-            self.stop.set()
             self.queue.close()
-        self.queue, self.stop = monitor.start(self.state, 60)
+        self.queue = monitor.open_queue(self.state)
         self.addCleanup(self.queue.close)
-        self.addCleanup(self.stop.set)
 
     def post(self, action, **opts):
         return self.client.post(
@@ -92,8 +90,73 @@ class LibraryTests(unittest.TestCase):
         (self.state / "dashboard/status.json").write_text(json.dumps({"updated": time.time()}))
         self.assertNotIn(b'id="add-folder"', self.client.get("/panel").data)
         self.assertIn(b'id="add-folder"', self.client.get("/panel?live=1").data)
-        self.assertEqual(self.post("browse", folder="").json, {"folders": ["Shows"], "videos": 0})
+        self.assertEqual(
+            self.post("browse", folder="").json, {"folders": ["Shows"], "videos": 0, "files": []}
+        )
         self.assertEqual(self.post("browse").json["folders"], ["Café"])
+
+    def test_input_picker_shows_only_supported_videos_in_current_folder(self):
+        self.fixture("Shows/Café/.hidden.mp4")
+        self.fixture("Shows/Café/notes.txt")
+        self.fixture("Shows/Café/a.MP4")
+        self.fixture("Shows/Café/Other/inside.mkv")
+        (self.file.parent / "linked.mp4").symlink_to(self.file)
+        self.assertEqual(
+            self.post("browse", folder="Shows/Café").json,
+            {"folders": ["Other"], "files": ["a.MP4", "One.mkv"], "videos": 2},
+        )
+        self.assertFalse(self.work())
+
+    def test_preview_warns_about_output_files_and_rechecks_before_adding(self):
+        (self.output / "Café").mkdir()
+        target = self.output / "Café/One.mp4"
+        preview = self.post("preview").json
+        target.write_text("keep me")
+        changed = self.post("add", token=preview["token"])
+        self.assertEqual(changed.status_code, 409)
+        self.assertIn("already exists: /output/Café/One.mp4", changed.json["error"])
+        preview = self.post("preview").json
+        self.assertEqual(preview["count"], 0)
+        self.assertEqual(preview["existing"], 1)
+        self.assertEqual(preview["existing_paths"], ["Café/One.mp4"])
+        self.fixture("Shows/another.mp4")
+        self.assertEqual(self.add()["examples"], ["another.mp4"])
+        self.assertEqual(target.read_text(), "keep me")
+
+    def test_controls_follow_claim_and_processing_stage(self):
+        self.add()
+        key = self.queue.execute("SELECT id FROM queue").fetchone()[0]
+        monitor.claim(self.queue, key, trace="current")
+        for stage, view, live, can_stop, can_pause in (
+            (None, "queue", 0, True, False),
+            ("search", "overview", 0, True, False),
+            ("encode", "queue", 1, True, True),
+            ("copy", "overview", 1, True, True),
+            ("validation", "overview", 0, True, False),
+            ("publish", "queue", 1, False, False),
+        ):
+            with self.subTest(stage=stage):
+                current = {
+                    "trace_id": "current",
+                    "source": str(self.file),
+                    "stage": stage,
+                    "started": time.time(),
+                    "input_bytes": 11,
+                    "duration_seconds": 40,
+                    "out_seconds": 10,
+                    "checking_decode": stage == "validation",
+                }
+                data = (True, current if stage else None, [], [])
+                with patch.object(web, "live_data", return_value=data):
+                    panel = self.client.get(f"/panel?view={view}&live={live}").get_data(
+                        as_text=True
+                    )
+                self.assertEqual('data-action="options"' in panel, can_stop)
+                self.assertEqual('data-action="suspend"' in panel, can_pause)
+                if not live:
+                    self.assertNotIn(self.file.name, panel)
+                if stage == "validation":
+                    self.assertIn("25% checked", panel)
 
     def test_queue_controls_require_waiting_or_active_work(self):
         (self.state / "dashboard/status.json").write_text(json.dumps({"updated": time.time()}))
@@ -120,6 +183,27 @@ class LibraryTests(unittest.TestCase):
         check("pause")
         monitor.release(self.queue, key, keep=False)
         check()
+
+    def test_remove_waiting_job_survives_restart_and_allows_reimport(self):
+        self.add()
+        key, added = self.queue.execute("SELECT id, added FROM queue").fetchone()
+        payload = {"kind": "queue", "id": key, "added": added}
+
+        def remove():
+            return self.client.post("/remove", headers=self.headers, json=payload)
+
+        self.assertEqual(remove().status_code, 204)
+        self.assertIsNone(monitor.claim(self.queue, key))
+        self.assertEqual(monitor.control_state(self.queue), "idle")
+        self.restart()
+        self.assertFalse(self.work())
+        self.assertEqual(self.file.read_text(), "placeholder")
+        self.assertEqual(self.add()["count"], 1)
+        self.assertEqual(remove().status_code, 409)  # stale dialog for the previous import
+        payload["added"] = self.queue.execute("SELECT added FROM queue").fetchone()[0]
+        self.assertIsNotNone(monitor.claim(self.queue, key))
+        self.assertEqual(remove().status_code, 409)
+        self.assertEqual(monitor.control_state(self.queue), "running")
 
     def test_browsing_the_separate_output_mount(self):
         (self.output / "TV/Shows").mkdir(parents=True)
@@ -229,12 +313,9 @@ class LibraryTests(unittest.TestCase):
             process.assert_not_called()
         self.assertFalse(self.work())
 
-    def test_wait_for_settle_and_record_review_without_moving_source(self):
-        self.w["settle_time"] = 10
+    def test_import_is_immediately_ready_even_with_cli_settle_time(self):
+        self.w["settle_time"] = 60
         self.add()
-        self.assertFalse(self.work())
-        with self.queue:
-            self.queue.execute("UPDATE queue SET ready_at=0")
         with (
             patch("rabbit.worker.process", side_effect=media.Review("check tracks")),
             self.assertLogs("encoder", "ERROR"),

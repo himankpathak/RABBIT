@@ -8,8 +8,8 @@ recursive = false       # CLI --once only. Dashboard imports choose recursion an
 output_dir = "/output"  # Optional mount. Without it, results default to /library/output.
 error_dir = "/errors"   # Reports for failed imports. Set to "" to disable reports.
 state_dir = "/state"    # Keep this folder between runs. It holds the queue, job records and sample cache.
-settle_time = 30        # Wait before processing. Changed files require a new scan.
-poll_interval = 2       # Seconds between queue checks when idle.
+settle_time = 0         # Optional delay in seconds for CLI batches only. Dashboard imports start immediately.
+poll_interval = 1       # Seconds between queue checks when idle.
 log_level = "INFO"      # Use "DEBUG" to include raw metadata and tool diagnostics.
 log_dir = "logs"        # Use a path relative to state_dir or an absolute path.
 retention_days = 90     # Days of logs to keep and how often to reset each ab-av1 sample cache (1–36500).
@@ -109,7 +109,7 @@ h264 = [2000, 5000, 95, 95, 95]
 hevc = [2000, 5000, 95, 95, 95]
 
 [dashboard]
-refresh_seconds = 5       # Seconds between worker status updates and dashboard refreshes.
+refresh_seconds = 2       # Seconds between worker status updates and dashboard refreshes.
 page_size = 10            # Show this many rows per page in Queue and History (1–100).
 overview_queue_size = 5   # Show this many upcoming files on Overview (1–20).
 overview_history_size = 3 # Show this many recent results on Overview (1–20).

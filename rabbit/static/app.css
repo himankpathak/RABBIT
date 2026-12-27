@@ -210,6 +210,7 @@ pre{font:12px/1.5 var(--mono);padding:12px;background:var(--soft);border-radius:
 
 #stop-options h2{margin-bottom:3px}
 #stop-file{font-size:13px;color:var(--dim);margin-bottom:18px}
+#stop-file strong{display:block;margin-top:10px;color:var(--ink)}
 #stop-options button[data-action]{display:block;width:100%;border:1px solid var(--rule);text-align:left;padding:12px 14px;margin-top:8px;border-radius:10px;white-space:normal}
 #stop-options small{display:block;margin-top:3px;font-weight:400;color:var(--dim);font-size:13px}
 #stop-options [data-action=finish] strong{color:var(--ink)}
@@ -277,3 +278,21 @@ pre{font:12px/1.5 var(--mono);padding:12px;background:var(--soft);border-radius:
 .history:has(#inspector[hidden]){grid-template-columns:1fr}
 .history:has(#inspector[hidden]) aside{display:block;border-right:0}
 #details:has(#inspector[hidden]){display:none}
+
+#results #count{display:block;margin:0 6px 8px}
+#inspector>.heading:first-child{gap:8px;flex-wrap:wrap}
+#inspector>.heading:first-child small{margin-left:auto}
+button[data-remove]{color:var(--dim);min-height:32px}
+button[data-remove=history]{width:32px}
+button[data-remove]:hover{color:#b1392a;background:var(--soft)}
+.dark button[data-remove]:hover{color:#ffa69b}
+#remove-confirm{background:#b1392a;color:white}
+#remove-confirm:hover{background:#962d20}
+#remove-file{font-weight:600}
+
+.picker-videos{padding:10px 12px;color:var(--dim);font-size:13px;overflow-wrap:anywhere}
+.folders button+.picker-videos{border-top:1px solid var(--rule)}
+.picker-videos strong{display:block;margin-bottom:4px;font-size:12px}
+.picker-videos div{padding:4px 0}
+#import-summary .collision{border-left:3px solid var(--mark);padding:4px 9px;margin:8px 0;font-weight:600}
+.collision div{font:12px/1.6 var(--mono);margin-top:3px}

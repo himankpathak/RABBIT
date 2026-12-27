@@ -51,7 +51,7 @@ def heartbeat(directory, interval, stop):
         stop.wait(interval)
 
 
-def start(state, interval):
+def open_queue(state):
     folder = state / "dashboard"
     folder.mkdir(exist_ok=True)
     db = sqlite3.connect(folder / "queue.sqlite3")
@@ -102,8 +102,13 @@ def start(state, interval):
         for (name,) in db.execute("SELECT name FROM queue WHERE running=1"):
             log.warning("Recovering an interrupted queue entry %s", name)
         db.execute("UPDATE queue SET running=0")
+    return db
+
+
+def start(state, interval):
+    db = open_queue(state)
     stop = threading.Event()
-    threading.Thread(target=heartbeat, args=(folder, interval, stop), daemon=True).start()
+    threading.Thread(target=heartbeat, args=(state / "dashboard", interval, stop), daemon=True).start()
     return db, stop
 
 
@@ -179,23 +184,32 @@ def edit(
             raise ValueError("This job started or changed. Refresh the queue.")
 
 
+def remove_queued(database, key, added):
+    # A rescan can enqueue the same input with the same ID after this page was opened.
+    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+        if not db.execute(
+            "DELETE FROM queue WHERE id=? AND added=? AND running=0 AND position>=0",
+            (key, added),
+        ).rowcount:
+            raise ValueError("This job started or left the queue. Refresh and try again.")
+
+
 def claim(db, key, default=None, trace=None, *, expected_base=None):
     with db:
         # Serialize pause requests with claims, even between two files in a batch.
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT paused FROM control").fetchone()[0]:
             return None
-        if (
-            expected_base is not None
-            and not db.execute(
-                "SELECT 1 FROM queue WHERE id=? AND output_base=?", (key, expected_base)
-            ).fetchone()
-        ):
+        claimed = db.execute(
+            """UPDATE queue SET running=1
+               WHERE id=? AND running=0 AND (? IS NULL OR output_base=?)
+               RETURNING destination, profile_override""",
+            (key, expected_base, expected_base),
+        ).fetchone()
+        if claimed is None:
             return None
         db.execute("UPDATE control SET active=?", (trace or key,))
-        value, profile = db.execute(
-            "UPDATE queue SET running=1 WHERE id=? RETURNING destination, profile_override", (key,)
-        ).fetchone()
+        value, profile = claimed
     return (value if value == default else check_path(value)), profile
 
 
@@ -282,6 +296,14 @@ def release(db, key, *, keep, delay=0):
         else:
             db.execute("DELETE FROM queue WHERE id=?", (key,))
         db.execute("UPDATE control SET interrupt=NULL, active=NULL, hold=NULL")
+
+
+def check_interrupted():
+    """Honor Stop and Move to back outside the pausable FFmpeg mux."""
+    if _queue and _active:
+        interrupt = _queue.execute("SELECT interrupt FROM control").fetchone()[0]
+        if interrupt and interrupt == _active["job"]["trace_id"]:
+            raise Interrupted("Stopped by operator")
 
 
 def stop_requested(proc=None):

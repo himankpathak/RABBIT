@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import signal
 import sqlite3
 import subprocess
@@ -50,10 +51,7 @@ class RecoveryTests(unittest.TestCase):
         self.database = self.state / "dashboard" / "queue.sqlite3"
 
     def start_queue(self):
-        db, stop = monitor.start(self.state, 60)
-        self.addCleanup(db.close)
-        self.addCleanup(stop.set)
-        return db, stop
+        return self.enterContext(closing(monitor.open_queue(self.state)))
 
     def test_recursive_queue_and_publication(self):
         self.cfg["watch"]["recursive"] = True
@@ -63,7 +61,7 @@ class RecoveryTests(unittest.TestCase):
             parent = self.watch / folder
             parent.mkdir(parents=True)
             (parent / "Part 1.MP4").write_bytes(folder.encode())
-        queue, _ = self.start_queue()
+        queue = self.start_queue()
         monitor.request_control(self.database, "pause")
         self.assertEqual(worker.scan(self.args, self.cfg, self.db, {}, queue), 0)
         self.assertEqual(
@@ -96,7 +94,7 @@ class RecoveryTests(unittest.TestCase):
         (folder / "b.mkv").write_bytes(b"second")
         (folder / "extra").mkdir()
         (folder / "extra" / "c.mkv").write_bytes(b"third")
-        queue, stop = self.start_queue()
+        queue = self.start_queue()
         monitor.request_control(self.database, "pause")
         worker.scan(self.args, self.cfg, self.db, {}, queue)
         self.assertEqual(
@@ -108,9 +106,8 @@ class RecoveryTests(unittest.TestCase):
         # Simulate restarting with a queue created by a pre-recursion worker.
         queue.execute("ALTER TABLE queue DROP COLUMN default_destination")
         queue.execute("ALTER TABLE queue DROP COLUMN profile_override")
-        stop.set()
         queue.close()
-        queue, _ = self.start_queue()
+        queue = self.start_queue()
         self.cfg["watch"]["recursive"] = True
         monitor.request_control(self.database, "resume")
         with patch("rabbit.worker.process") as process:
@@ -124,7 +121,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(process.call_count, 3)
 
     def test_recursive_preserves_case_only_queue_edit(self):
-        queue, _ = self.start_queue()
+        queue = self.start_queue()
         entry = ("a", "Show/One.MP4", "live", 8, "Show/One.MP4", 0)
         monitor.sync(queue, [entry])
         monitor.edit(self.database, "a", "Show/One.mp4", "Show/One.MP4")
@@ -168,7 +165,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse((self.errors / "Season 1").exists())
 
     def test_drain_in_batch_and_restart_with_edited_path(self):
-        queue, stop = self.start_queue()
+        queue = self.start_queue()
         (self.watch / "b.mkv").write_bytes(b"second")
 
         def finish_first(*args, **kwargs):
@@ -181,9 +178,8 @@ class RecoveryTests(unittest.TestCase):
             worker.scan(self.args, self.cfg, self.db, {}, queue)
             self.assertEqual(process.call_count, 1)
         self.assertEqual(monitor.control_state(queue), "paused")
-        stop.set()
         queue.close()
-        reopened, _ = self.start_queue()
+        reopened = self.start_queue()
         with patch("rabbit.worker.process") as process:
             worker.scan(self.args, self.cfg, self.db, {}, reopened)
             process.assert_not_called()
@@ -196,7 +192,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(self.cfg["encode"]["profile"], "live")
 
     def test_edit_during_batch_overrides_folder_and_auto_detection_for_one_job(self):
-        queue, _ = self.start_queue()
+        queue = self.start_queue()
         folder = self.watch / "grain"
         folder.mkdir()
         for name in ("b.mkv", "c.mkv"):
@@ -218,7 +214,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(selected, {"b.mkv": ("live", "queue", 0), "c.mkv": ("grain", "folder", 6)})
 
     def test_stop_requeues_without_failure(self):
-        queue, _ = self.start_queue()
+        queue = self.start_queue()
         with worker.lock_staging(self.out):
 
             def interrupted(*args, **kwargs):
@@ -244,7 +240,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(list(self.errors.iterdir()))
 
     def test_move_to_back_starts_next_and_preserves_order_on_restart(self):
-        queue, stop = self.start_queue()
+        queue = self.start_queue()
         for name in ("b.mkv", "c.mkv"):
             (self.watch / name).write_bytes(b"original")
         order = []
@@ -265,16 +261,15 @@ class RecoveryTests(unittest.TestCase):
             worker.scan(self.args, self.cfg, self.db, {}, queue)
             self.assertEqual(order, ["a.mkv", "b.mkv"])
             self.assertEqual(monitor.control_state(queue), "paused")
-            stop.set()
             queue.close()
-            queue, _ = self.start_queue()
+            queue = self.start_queue()
             monitor.request_control(self.database, "resume")
             self.assertEqual(worker.scan(self.args, self.cfg, self.db, {}, queue), 0)
         self.assertFalse(list(self.errors.iterdir()))
         self.assertEqual(order, ["a.mkv", "b.mkv", "c.mkv", "a.mkv"])
 
     def test_controls_require_authentication_live_mode_and_current_attempt(self):
-        queue, _ = self.start_queue()
+        queue = self.start_queue()
         monitor.sync(queue, [("id", "a.mkv", "live", 8, "a.mp4", 0)])
         self.enterContext(
             patch.multiple(web, DASH=self.database.parent, USERNAME="admin", PASSWORD=b"test")
@@ -312,16 +307,45 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(post("stop", "new").json["state"], "stopping")
         self.assertEqual(post("resume").status_code, 409)
 
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_stop_quiet_search_terminates_child_and_preserves_queue(self):
+        queue = self.start_queue()
+        monitor.sync(queue, [("id", "a.mkv", "live", 8, "a.mp4", 0)])
+        monitor.claim(queue, "id", trace="search")
+        parent = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+print(child.pid, flush=True)
+child.wait()
+"""
+        exited = select.poll()
+
+        def progress(stream, line):
+            if stream == "stdout":
+                child = os.pidfd_open(int(line))
+                self.addCleanup(os.close, child)
+                exited.register(child, select.POLLIN)
+                monitor.request_control(self.database, "stop", "search")
+
+        with (
+            monitor.running({"trace_id": "search"}, {}, queue),
+            self.assertRaises(monitor.Interrupted),
+        ):
+            media.execute([sys.executable, "-c", parent], timeout=5, progress=progress)
+        self.assertTrue(exited.poll(2000), "Stopping a search left its child running")
+        monitor.release(queue, "id", keep=True)
+        self.assertEqual(monitor.control_state(queue), "paused")
+        self.assertEqual(queue.execute("SELECT id,running FROM queue").fetchall(), [("id", 0)])
+
     def test_restart_while_suspended_preserves_queue_pause_only(self):
-        queue, stop = self.start_queue()
+        queue = self.start_queue()
         monitor.sync(queue, [("id", "a.mkv", "live", 8, "a.mp4", 0)])
         monitor.claim(queue, "id", trace="original")
         monitor.request_control(self.database, "suspend", "original")
         with queue:
             queue.execute("UPDATE control SET hold='suspended'")
-        stop.set()
         queue.close()
-        reopened, _ = self.start_queue()
+        reopened = self.start_queue()
         self.assertEqual(monitor.control_state(reopened), "paused")
         self.assertIsNone(monitor.claim(reopened, "id"))
         self.assertEqual(monitor.request_control(self.database, "resume"), "idle")
@@ -410,8 +434,7 @@ worker.main()
         # A worker only consumes explicit imports. Seed the same queue as the dashboard.
         (self.watch / "Series").mkdir()
         self.src = self.src.rename(self.watch / "Series" / self.src.name)
-        queue, stop = self.start_queue()
-        stop.set()
+        queue = self.start_queue()
         queue.close()
         options = {"folder": "Series", "layout": "flat", "recursive": False}
         plan = library.plan(self.cfg, self.state, dict(options, action="preview"))

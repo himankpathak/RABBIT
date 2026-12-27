@@ -46,6 +46,7 @@ function privacy(hide) {
   masked = hide
   closeImport()
   closeSettings()
+  closeRemoval()
   if ($('settings')) $('settings').hidden = masked
   // Remove private text immediately, even if the replacement request fails.
   panel.replaceChildren()
@@ -120,9 +121,8 @@ async function load(page, job, refresh = false, pageNumber) {
     const focused = document.activeElement.id
     if (updateHistory) {
       // Keep the search box and filters mounted while updating the results.
-      $('count').textContent = fragment.content.querySelector('#count').textContent
       const scroll = $('jobs').scrollTop
-      for (const id of ['results', 'inspector']) {
+      for (const id of ['history-heading', 'results', 'inspector']) {
         const next = fragment.content.querySelector('#' + id)
         if (!$(id).isEqualNode(next)) $(id).replaceWith(next)
       }
@@ -137,7 +137,7 @@ async function load(page, job, refresh = false, pageNumber) {
       const focus = panel.contains(document.activeElement) ? document.activeElement.dataset : null
       panel.replaceChildren(fragment.content)
       if (focus && refresh) {
-        const key = ['edit','job','view','action'].find(k => focus[k])
+        const key = ['edit','job','view','action','key'].find(k => focus[k])
         if (key) panel.querySelector('[data-' + key + '="' + CSS.escape(focus[key]) + '"]')?.focus({preventScroll:true})
       }
       if ($('jobs')) {
@@ -176,30 +176,70 @@ panel.addEventListener('change', e => {
   if (e.target.id === 'page') browse(e.target.value)
 })
 
+const removal = $('removal')
+let removing
+
+function closeRemoval() {
+  removing = null
+  $('remove-file').textContent = ''
+  removal.close()
+}
+
+function confirmRemoval(button) {
+  const {remove:kind, key:id, added} = button.dataset
+  removing = {kind, id}
+  if (kind === 'queue') removing.added = Number(added)
+  const queue = kind === 'queue', all = kind === 'all'
+  $('remove-title').textContent = queue ? 'Remove from queue?' : all ? 'Clear all history?' : 'Delete from history?'
+  $('remove-file').textContent = all ? '' : queue
+    ? button.closest('.row').querySelector('.source-path').textContent
+    : $('inspector').querySelector('.media-path').textContent
+  $('remove-note').textContent = queue ? 'The original file stays in your library. You can queue it again.'
+    : (all ? 'This removes every entry, including jobs outside the current filter. ' : '')
+      + 'Videos and worker logs stay intact. Completed videos will still be skipped on rescan.'
+  $('remove-confirm').textContent = queue ? 'Remove' : all ? 'Clear history' : 'Delete entry'
+  removal.showModal()
+}
+$('remove-cancel').onclick = closeRemoval
+removal.oncancel = closeRemoval
+$('remove-confirm').onclick = async () => {
+  if (masked || !removing || changingQueue) return
+  const item = removing
+  closeRemoval()
+  await updateDashboard('/remove', item)
+}
+
 async function changeQueue(button) {
-  if (masked || changingQueue) return
+  if (changingQueue) return
   const action = button.dataset.action
   if (action === 'options') return $('stop-options').showModal()
   const choices = button.closest('dialog')
   const trace = (choices || button).dataset.trace
   choices?.close()
+  button.disabled = true
+  await updateDashboard('/control', {action, trace})
+  button.disabled = false
+}
+
+async function updateDashboard(url, data) {
   changingQueue = true
   const requestId = ++generation
+  clearTimeout(searchTimer)
   pending?.abort()
   pending = null
-  button.disabled = true
   try {
-    const result = await dashboardFetch('/control', {
-      method: 'POST', headers: {'Content-Type':'application/json','X-Encoder-Mode':'live'},
-      body: JSON.stringify({action, trace})
+    const result = await dashboardFetch(url, {
+      method:'POST', headers:{'Content-Type':'application/json','X-Encoder-Mode':'live'},
+      body:JSON.stringify(data)
     })
-    if (!result.ok) throw new Error(result.status === 409 ? await result.text() : 'Unable to change the queue. Check the worker.')
-    if (requestId === generation) await load(view, null, false, $('page')?.value)
+    if (!result.ok) throw new Error(result.status === 409 ? await result.text() : 'Unable to update the dashboard.')
+    if (requestId !== generation) return
+    document.querySelector('.history')?.classList.remove('inspecting')
+    await load(view, null, false, $('page')?.value || 1)
   } catch (error) {
     if (requestId === generation) $('notice').textContent = error.message
   } finally {
     changingQueue = false
-    button.disabled = false
   }
 }
 
@@ -214,6 +254,7 @@ document.addEventListener('click', e => {
     importer.showModal()
     resetPreview()
   }
+  if (!masked && !changingQueue && b.dataset.remove) confirmRemoval(b)
   if (b.dataset.action) changeQueue(b)
   if (b.dataset.page) browse(b.dataset.page)
   if (b.dataset.view) navigate(b.dataset.view)
@@ -391,9 +432,7 @@ function resetPreview() {
   else if (!beside && input === output) hint.textContent = 'Choose a different output folder.'
   else if (submit.disabled) hint.textContent = defaultOutput === '/output'
     ? 'Choose a folder in /library or /output.' : 'Choose a folder in /library.'
-  else hint.textContent = nested && $('layout').value === 'mirror'
-    ? 'Keep the folder structure under the selected input folder.'
-    : 'Write all files directly into the output folder.'
+  else hint.textContent = ''
 }
 function closeImport() {
   importing?.abort()
@@ -431,6 +470,19 @@ function showFolder(path, data) {
   list.replaceChildren()
   if (path) list.append(button('↑  Parent folder', parts.slice(0,-1).join('/')))
   for (const name of data.folders) list.append(button(name, path ? path + '/' + name : name))
+  if (pickerKind === 'input' && data.files.length) {
+    const videos = document.createElement('div')
+    videos.className = 'picker-videos'
+    const heading = document.createElement('strong')
+    heading.textContent = 'Videos in this folder (' + data.files.length + ')'
+    videos.append(heading)
+    for (const name of data.files) {
+      const file = document.createElement('div')
+      file.textContent = name
+      videos.append(file)
+    }
+    list.append(videos)
+  }
   list.scrollTop = 0
   const info = pickerKind === 'input' ? data.videos + ' videos here · ' : ''
   $('folder-info').textContent = info + data.folders.length + ' subfolders'
@@ -514,8 +566,27 @@ function showPlan(data) {
   line(data.count + ' ready of ' + data.found + ' found · ' + size)
   if (data.queued || data.completed || data.empty)
     line(data.queued + ' already queued · ' + data.completed + ' completed · ' + data.empty + ' empty')
-  if (data.conflicts) {
-    line('Skipping ' + data.conflicts + ' unavailable or duplicate paths. Try keeping subfolders or a different output folder.')
+  if (data.existing) {
+    const warning = document.createElement('div')
+    warning.className = 'collision'
+    warning.setAttribute('role', 'alert')
+    warning.textContent = (data.existing === 1 ? '1 output file already exists.' : data.existing + ' output files already exist.')
+      + ' RABBIT will skip these files and won’t overwrite them.'
+    for (const path of data.existing_paths) {
+      const file = document.createElement('div')
+      file.textContent = data.base + '/' + path
+      warning.append(file)
+    }
+    if (data.existing > data.existing_paths.length) {
+      const more = document.createElement('div')
+      more.textContent = '… and ' + (data.existing - data.existing_paths.length) + ' more'
+      warning.append(more)
+    }
+    summary.append(warning)
+  }
+  const other = data.conflicts - data.existing
+  if (other) {
+    line('Skipping ' + other + ' unavailable or duplicate paths. Try keeping subfolders or a different output folder.')
     for (const dest of data.blocked) line('Skipped · ' + data.base + '/' + dest)
   }
   for (const dest of data.examples) line('→ ' + data.base + '/' + dest)

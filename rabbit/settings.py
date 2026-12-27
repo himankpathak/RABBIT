@@ -227,12 +227,12 @@ def save_local(state, data, current):
     validate(candidate)
     previous = read_local(state)
     if previous is not None and previous != data:
-        _replace(state / (LOCAL + ".bak"), previous)
-    _replace(state / LOCAL, data)
+        atomic_write(state / (LOCAL + ".bak"), previous)
+    atomic_write(state / LOCAL, data)
     return candidate != current
 
 
-def _replace(path, data):
+def atomic_write(path, data):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as stream:
         stream.write(data)
         stream.close()

@@ -3,7 +3,7 @@
 # Restart RABBIT after editing.
 
 [watch]
-# settle_time = 30  # Seconds before newly queued files can start.
+# retention_days = 90  # Daily logs and ab-av1 sample caches.
 
 [media]
 # remove_tags = ["title", "comment", "comments", "description"]
