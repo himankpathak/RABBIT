@@ -1,4 +1,4 @@
-# RABBIT
+# ![RABBIT AV1 video encoder](docs/rabbit.png)
 
 *Repeated A/B Bitrate Inspection Tool*
 
