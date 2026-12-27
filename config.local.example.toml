@@ -1,4 +1,4 @@
-# Copy this file to config.local.toml. Remove the # from the lines you want to use.
+# Remove the # from the settings you want to change.
 # See config.toml for defaults and docs/configuration.md for examples.
 # Restart RABBIT after editing.
 

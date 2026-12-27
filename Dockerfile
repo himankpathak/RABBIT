@@ -29,7 +29,7 @@ COPY --from=tools /tools/ffmpeg /tools/ffprobe /tools/ab-av1 /usr/local/bin/
 WORKDIR /app
 COPY rabbit/ rabbit/
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/doc/rabbit/
-COPY config.toml ./
+COPY config.toml config.local.example.toml ./
 # NAS checkouts can restrict reads to the owner and group. Compose uses a custom UID.
 RUN chmod -R a+rX /app
 USER 1000:1000

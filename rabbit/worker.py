@@ -963,6 +963,8 @@ def run_worker(args, cfg, parser):
     if not args.file and not watch.is_dir():
         parser.error(f"Library directory not found: {watch}")
     state.mkdir(parents=True, exist_ok=True)
+    if not args.config and not args.dry_run:
+        settings.create_example(state)
     versions = media.check_tools(cfg["encode"]["enabled"], cfg["encode"]["pixel_format"])
     # Avoid reusing quality estimates from a different encoder or scoring build.
     build_id = hashlib.sha256(repr(versions).encode()).hexdigest()[:16]

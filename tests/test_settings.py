@@ -103,3 +103,49 @@ profile = "anime"
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "config.local.toml"):
                 self.local.write_text(text)
                 settings.load()
+
+    def test_state_overrides_replace_legacy_and_standalone_skips_both(self):
+        state = self.base.parent / "state"
+        state.mkdir()
+        os.environ["STATE_DIR"] = str(state)
+        self.local.write_text("[encode]\nbaseline_vmaf = 98")
+        settings.create_example(state)
+        self.assertFalse((state / settings.LOCAL).exists())
+        self.assertEqual(settings.load()["encode"]["baseline_vmaf"], 98)
+        (state / settings.LOCAL).write_text("[dashboard]\npage_size = 30")
+        self.assertEqual(settings.load()["encode"]["baseline_vmaf"], 95)
+        self.assertEqual(worker.load_config(self.args)["dashboard"]["page_size"], 30)
+        self.assertEqual(settings.load(self.base)["dashboard"]["page_size"], 10)
+
+    def test_first_start_creates_an_example_only_once(self):
+        state = self.base.parent / "state"
+        state.mkdir()
+        os.environ["STATE_DIR"] = str(state)
+        initial = settings.load()
+        settings.create_example(state)
+        self.assertEqual((state / settings.LOCAL).read_bytes(), self.example.read_bytes())
+        self.assertEqual(settings.load(), initial)
+        (state / settings.LOCAL).write_text("[watch]\nrecursive = true")
+        settings.create_example(state)
+        self.assertTrue(settings.load()["watch"]["recursive"])
+
+    def test_failed_replacement_preserves_the_original(self):
+        state = self.base.parent / "state"
+        state.mkdir()
+        settings.create_example(state)
+        original = (state / settings.LOCAL).read_bytes()
+        replace = os.replace
+
+        def fail_save(src, dst):
+            if dst.name == settings.LOCAL:
+                raise PermissionError("directory is read-only")
+            replace(src, dst)
+
+        with (
+            patch("rabbit.settings.os.replace", side_effect=fail_save),
+            self.assertRaises(PermissionError),
+        ):
+            settings.save_local(state, b"[encode]\nbaseline_vmaf=96", settings.load())
+        self.assertEqual((state / settings.LOCAL).read_bytes(), original)
+        self.assertEqual((state / "config.local.toml.bak").read_bytes(), original)
+        self.assertEqual(len(list(state.iterdir())), 2)

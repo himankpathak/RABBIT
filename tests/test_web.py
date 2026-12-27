@@ -45,9 +45,9 @@ class DashboardTests(unittest.TestCase):
 
     def test_login_and_empty_masked_views(self):
         guest = web.app.test_client()
-        for url in ("/panel?live=1", "/library"):
+        for url in ("/panel?live=1", "/settings"):
             self.assertEqual(guest.get(url).status_code, 401)
-        for url in ("/destination", "/control", "/library", "/logout"):
+        for url in ("/destination", "/control", "/settings", "/logout"):
             self.assertEqual(guest.post(url).status_code, 401)
         self.assertIn("Waiting for the worker", self.panel())
         self.assertIn("0 files", self.panel("view=queue"))

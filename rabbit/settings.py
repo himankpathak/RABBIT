@@ -3,6 +3,7 @@
 import logging
 import math
 import os
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -42,19 +43,46 @@ def _merge(base, overrides, section=""):
             base[name] = value
 
 
-def load(path=None):
+def read_local(state):
+    """Prefer persistent overrides. Older installations mounted the file beside config.toml."""
+    for path in (state / LOCAL, DEFAULTS.with_name(LOCAL)):
+        try:
+            if path.is_symlink():
+                raise ValueError(f"Expected a regular file at {path}")
+            return path.read_bytes()
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def create_example(state):
+    if (state / LOCAL).exists() or DEFAULTS.with_name(LOCAL).exists():
+        return
+    sample = EXAMPLE.read_bytes()
+    try:
+        with (state / LOCAL).open("xb") as stream:
+            stream.write(sample)
+    except FileExistsError:
+        pass
+
+
+def parse_local(data):
+    try:
+        return tomllib.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"Invalid {LOCAL}: {exc}") from exc
+
+
+def load(path=None, *, overrides=None):
     """An explicit --config selects a standalone file, isolated from local overrides."""
     with (path or DEFAULTS).open("rb") as stream:
         config = tomllib.load(stream)
     if path is None:
-        local = DEFAULTS.with_name("config.local.toml")
-        try:
-            with local.open("rb") as stream:
-                _merge(config, tomllib.load(stream))
-        except FileNotFoundError:
-            pass
-        except tomllib.TOMLDecodeError as exc:
-            raise ValueError(f"Invalid {local.name}: {exc}") from exc
+        state = Path(os.getenv("STATE_DIR", config["watch"]["state_dir"]))
+        if overrides is None:
+            data = read_local(state)
+            overrides = parse_local(data) if data is not None else {}
+        _merge(config, overrides)
 
     watch = config["watch"]
     watch.setdefault("log_dir", "logs")
@@ -150,3 +178,31 @@ def validate(config):
                 type(n) in (float, int) and math.isfinite(n) for n in row
             ):
                 raise ValueError(f"Expected five numbers in the {codec} profile limits")
+
+
+def save_local(state, data, current):
+    """Replace only the private overrides, leaving the running configuration untouched."""
+    if not data.strip():
+        raise ValueError("Choose a nonempty TOML file.")
+    overrides = parse_local(data)
+    candidate = load(overrides=overrides)
+    for key in ("watch_dir", "output_dir", "error_dir", "state_dir", "log_dir"):
+        desired = overrides.get("watch", {}).get(key, candidate["watch"][key])
+        if (
+            desired != current["watch"][key]
+            or candidate["watch"][key] != current["watch"][key]
+        ):
+            raise ValueError(f"Change {key} on the server, outside the dashboard.")
+    validate(candidate)
+    previous = read_local(state)
+    if previous is not None and previous != data:
+        _replace(state / (LOCAL + ".bak"), previous)
+    _replace(state / LOCAL, data)
+    return candidate != current
+
+
+def _replace(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as stream:
+        stream.write(data)
+        stream.close()
+        os.replace(stream.name, path)

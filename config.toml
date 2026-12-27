@@ -1,4 +1,4 @@
-# RABBIT defaults. Put your changes in config.local.toml and restart RABBIT.
+# RABBIT defaults. Save overrides in /state/config.local.toml and restart RABBIT.
 # See docs/configuration.md for examples. RABBIT logs these values at startup.
 
 [watch]

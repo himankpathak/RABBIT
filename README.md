@@ -50,7 +50,7 @@ Search History by filename or folder to see how long each job took, how much spa
 
 ## Configuration
 
-For local overrides, copy [config.local.example.toml](config.local.example.toml) to `config.local.toml` and edit the values you need. Uncomment the `config.local.toml` mount in [compose.yaml](compose.yaml) and run `docker compose up -d --pull never` again.
+Show filenames and open **Settings** to edit or upload `config.local.toml`. RABBIT saves it in `/state` alongside your queue and history. Restart the container when the queue is idle to apply your changes.
 
 [config.toml](config.toml) lists the defaults. The [configuration guide](docs/configuration.md) covers nested folders, encoding profiles, video quality and file size.
 

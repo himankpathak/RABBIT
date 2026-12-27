@@ -45,6 +45,8 @@ function privacy(hide) {
   const page = $('page')?.value
   masked = hide
   closeImport()
+  closeSettings()
+  if ($('settings')) $('settings').hidden = masked
   // Remove private text immediately, even if the replacement request fails.
   panel.replaceChildren()
   dialog.close()
@@ -270,6 +272,91 @@ dialog.querySelector('form').onsubmit = async e => {
   load(view, null, false, $('page')?.value)
 }
 
+const settingsEditor = $('settings-editor')
+const settingsText = $('settings-text')
+const settingsMessage = $('settings-message')
+let revision, settingsRequest
+
+function settingsStatus(message, error = false) {
+  settingsMessage.classList.toggle('error', error)
+  settingsMessage.textContent = message
+}
+
+function closeSettings() {
+  settingsRequest?.abort()
+  settingsRequest = null
+  settingsEditor.close()
+  settingsEditor.querySelector('form').reset()
+  settingsStatus('')
+  revision = null
+}
+
+async function exchangeSettings(save) {
+  if (masked) return
+  const controller = settingsRequest = new AbortController()
+  const headers = {'X-Encoder-Mode': 'live'}
+  const options = {headers, signal: controller.signal}
+  if (save) {
+    headers['Content-Type'] = 'application/toml'
+    headers['If-Match'] = '"' + revision + '"'
+    options.method = 'POST'
+    options.body = settingsText.value
+  }
+  for (const el of [settingsText, $('settings-save'), $('settings-upload'), $('settings-download')]) el.disabled = true
+  settingsStatus(save ? 'Saving…' : 'Loading…')
+  try {
+    const response = await dashboardFetch('/settings', options)
+    if (response.status === 413) throw new Error('Settings must be 16 KiB or smaller.')
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error)
+    if (settingsRequest !== controller) return
+    revision = data.revision
+    settingsText.value = data.text
+    settingsStatus(data.pending ? 'Saved. Restart RABBIT to apply changes.' : save ? 'Saved. Settings are up to date.' : '')
+  } catch (error) {
+    if (settingsRequest === controller) settingsStatus(error.message, true)
+  } finally {
+    if (settingsRequest === controller) {
+      for (const el of [settingsText, $('settings-save'), $('settings-upload'), $('settings-download')]) el.disabled = !revision
+    }
+  }
+}
+
+if ($('settings')) $('settings').onclick = () => {
+  if (masked) return
+  settingsEditor.showModal()
+  exchangeSettings(false)
+}
+$('settings-close').onclick = closeSettings
+settingsEditor.oncancel = closeSettings
+settingsEditor.querySelector('form').onsubmit = e => {
+  e.preventDefault()
+  if (revision) exchangeSettings(true)
+}
+settingsText.oninput = () => settingsStatus('Unsaved changes')
+$('settings-upload').onclick = () => $('settings-file').click()
+$('settings-file').onchange = async e => {
+  const file = e.target.files[0]
+  e.target.value = ''
+  if (!file || masked) return
+  const request = settingsRequest
+  if (file.size > 16384) return settingsStatus('Settings must be 16 KiB or smaller.', true)
+  try {
+    const text = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer())
+    if (request !== settingsRequest) return
+    settingsText.value = text
+    settingsStatus('Review the file before saving.')
+  } catch {
+    if (request === settingsRequest) settingsStatus('Choose a UTF-8 TOML file.', true)
+  }
+}
+$('settings-download').onclick = () => {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([settingsText.value], {type:'application/toml'}))
+  link.download = 'config.local.toml'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
 const importer = $('importer'), options = $('import-options'), submit = $('import-submit')
 let preview, importing
 

@@ -1,5 +1,6 @@
 """Private LAN dashboard served by Granian."""
 
+import hashlib
 import hmac
 import json
 import os
@@ -46,6 +47,7 @@ except (ValueError, ZoneInfoNotFoundError) as exc:
     raise ValueError("Set TZ to an IANA time zone such as Europe/Paris or UTC.") from exc
 _cache = {}
 _lock = threading.Lock()
+_settings_lock = threading.Lock()
 
 
 @app.before_request
@@ -412,6 +414,35 @@ def home():
         demo="RABBIT_DEMO_DIR" in os.environ,
         profiles=config["profiles"],
     )
+
+
+@app.route("/settings", methods=["GET", "POST"])
+def local_settings():
+    if request.headers.get("X-Encoder-Mode") != "live" or "RABBIT_DEMO_DIR" in os.environ:
+        abort(403)
+    try:
+        with _settings_lock:
+            data = settings.read_local(STATE)
+            if data is None:
+                data = settings.EXAMPLE.read_bytes()
+            revision = hashlib.sha256(data).hexdigest()
+            if request.method == "POST":
+                if request.mimetype != "application/toml":
+                    abort(415)
+                if not request.if_match.contains(revision):
+                    return {"error": "Settings changed. Reopen the editor before saving."}, 409
+                data = request.get_data()
+                changed = settings.save_local(STATE, data, config)
+                revision = hashlib.sha256(data).hexdigest()
+                app.logger.info("Saved %s. Restart pending: %s", settings.LOCAL, changed)
+            else:
+                changed = settings.load(overrides=settings.parse_local(data)) != config
+            return {"text": data.decode("utf-8-sig"), "revision": revision, "pending": changed}
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        return {"error": str(exc)}, 400
+    except OSError:
+        app.logger.exception("Cannot access settings in the state directory")
+        return {"error": "Check the container's permissions on the state folder."}, 503
 
 
 @app.get("/panel")

@@ -19,6 +19,7 @@
 </nav>
 <div class="actions">
   <span id="status"></span>
+  {% if not demo %}<button id="settings" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Settings" title="Settings" hidden><svg class="icon"><use href="#sliders"/></svg></button>{% endif %}
   <button id="theme" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Toggle theme"><svg class="icon"><use href="#moon"/></svg></button>
   <button id="privacy" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Show filenames"><svg class="icon"><use href="#hidden"/></svg></button>
   <form method="post" action="/logout">
@@ -32,6 +33,27 @@
   <div id="panel"></div>
   <noscript>Enable JavaScript to use the dashboard.</noscript>
 </main>
+<dialog id="settings-editor" aria-labelledby="settings-title">
+  <form autocomplete="off">
+    <div class="heading">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" id="settings-close" class="close-dialog" aria-label="Close settings">×</button>
+    </div>
+    <p>Edit your overrides or open a TOML file to replace them. Settings you leave out return to their defaults.</p>
+    <div class="tools">
+      <label for="settings-text">config.local.toml</label>
+      <button type="button" id="settings-download">Download</button>
+      <button type="button" id="settings-upload" class="btn" data-variant="outline">Open file…</button>
+      <input id="settings-file" type="file" accept=".toml" hidden>
+    </div>
+    <textarea id="settings-text" spellcheck="false" autocapitalize="off" required wrap="off"></textarea>
+    <p class="hint">Save to /state, then restart RABBIT when the queue is idle. Keep passwords in your stack settings.</p>
+    <div class="tools">
+      <p id="settings-message" role="status"></p>
+      <button type="submit" id="settings-save" class="btn">Save settings</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="importer" aria-labelledby="import-title">
   <div class="heading"><h2 id="import-title">Add folder</h2><button id="import-close" class="close-dialog" aria-label="Close add folder">×</button></div>
   <p class="hint">Scan this folder once. Your originals stay in the library.</p>

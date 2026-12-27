@@ -7,3 +7,4 @@
 !config.toml
 !pyproject.toml
 !uv.lock
+!config.local.example.toml

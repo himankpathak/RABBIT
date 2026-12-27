@@ -1,17 +1,26 @@
 # Configure RABBIT
 
-Use [config.toml](../config.toml) to look up a setting. Put your changes in `config.local.toml` so you can update RABBIT without replacing them. Copy [the example file](../config.local.example.toml) and uncomment the lines you need. If a section already exists, add your changes there. A list such as `extensions` replaces the default list. Restart RABBIT after edits.
+RABBIT creates [a starter file](../config.local.example.toml) in the state folder on first run. Use [config.toml](../config.toml) to look up the defaults. Only put the values you want to change in `config.local.toml`. A list such as `extensions` replaces the whole default list.
+
+1. Click the eye icon to show filenames, then open **Settings**.
+2. Edit the text or choose **Open file** to load your own TOML file (UTF-8, up to 16 KiB). **Download** saves a copy of the text in the editor.
+3. Choose **Save settings**. RABBIT checks the file and replaces your overrides. It keeps the previous version in `config.local.toml.bak`.
+4. Restart RABBIT when the queue is idle. Saving changes leaves the current encode running.
+
+You can also edit the file directly in the folder you mounted at `/state` (`STATE_PATH` in Compose). To use your own settings from the first job, put the file there before startup. Set mount points in Docker. In the dashboard you can choose folders inside those mounts.
 
 ## Docker and Portainer
 
 [compose.yaml](../compose.yaml) runs the code and defaults in the image. Set the paths and credentials in [`.env`](../.env.example) or in your Portainer stack. Keep passwords out of TOML because RABBIT logs its configuration.
 
-- `WEB_USERNAME` defaults to `admin`. Set it to `encoder` to keep the previous login. The username cannot contain a colon. `WEB_PASSWORD` is required.
+- `WEB_USERNAME` defaults to `admin`. Set `WEB_PASSWORD` before starting RABBIT. Use these credentials on the sign-in page. Sign in again after a restart or after seven days.
 - `WEB_PORT` sets the dashboard port on the host. It defaults to `8600`. The container listens on `8080`.
 - `PUID` and `PGID` set the user and group IDs for the container. Both default to `1000`. If you used `NAS_UID` and `NAS_GID`, rename them before you redeploy.
 - `TZ` sets the dashboard and container time zone. Use a name such as `Europe/Paris`. The default is `UTC`. RABBIT keeps timestamps in JSON logs and error reports in UTC and rotates logs at midnight UTC.
 
-To apply local overrides, uncomment the last volume in `compose.yaml`. In Portainer, use the full path to the file on the Docker host. For `docker run`, add `-v /path/to/config.local.toml:/app/config.local.toml:ro`.
+Use the same Compose file in Portainer. The existing `/state` mount covers your settings.
+
+If you previously mounted `/app/config.local.toml`, copy that file into your state folder before removing the old mount. You can also open **Settings** and save the existing file there while the old mount is still attached. RABBIT reads the state copy first and falls back to the older location only when the state copy is missing.
 
 Recreate the container after changing environment variables or mounts. With Compose and a locally built image, run `docker compose up -d --pull never`.
 
@@ -111,7 +120,7 @@ To allow a second search for clean sources, set `quality = "clean"` under `[enco
 
 ## Development with Docker
 
-The [development override](../compose.dev.yaml) mounts the `rabbit/` folder and both TOML files read-only. Create `config.local.toml` from the example if it doesn’t exist. Use the same `.env` as the standard setup.
+The [development override](../compose.dev.yaml) mounts `rabbit/` and `config.toml` read-only. The container user needs permission to read both on the host. Use the same `.env` and state folder as the standard setup.
 
 ```sh
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build

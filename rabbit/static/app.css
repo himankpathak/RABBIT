@@ -203,6 +203,16 @@ pre{font:12px/1.5 var(--mono);padding:12px;background:var(--soft);border-radius:
 #stop-options button:is([data-action=next],[data-action=stop]) strong{color:#b1392a}
 .dark #stop-options button:is([data-action=next],[data-action=stop]) strong{color:#ffa69b}
 
+#settings-editor{width:min(680px,94vw)}
+#settings-editor .heading{margin-top:0}
+#settings-editor h2{margin:0}
+#settings-editor .tools{flex-wrap:wrap}
+#settings-editor label{margin-right:auto;font:13px var(--mono)}
+#settings-editor textarea{display:block;width:100%;height:clamp(140px,40vh,480px);resize:vertical;margin:10px 0;padding:12px;border:1px solid var(--rule);border-radius:9px;background:var(--canvas);color:var(--ink);font:13px/1.6 var(--mono)}
+#settings-message{flex:1;min-width:120px;font-size:13px;color:var(--ink)}
+#settings-message.error{color:#c54e3f}
+.dark #settings-message.error{color:#ffaf98}
+
 .line.search{flex-wrap:wrap;gap:6px}
 .search-age{margin-top:12px}
 

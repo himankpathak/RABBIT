@@ -20,5 +20,3 @@ services:
       # Optional separate destination. Set OUTPUT_PATH and uncomment this line.
       # - ${OUTPUT_PATH:?Set OUTPUT_PATH}:/output:rw
       - ${STATE_PATH:?Set STATE_PATH}:/state:rw
-      # To use local overrides, create the file first and uncomment the next line.
-      # - ./config.local.toml:/app/config.local.toml:ro
