@@ -129,10 +129,10 @@ class LibraryTests(unittest.TestCase):
         monitor.claim(self.queue, key, trace="current")
         for stage, view, live, can_stop, can_pause in (
             (None, "queue", 0, True, False),
-            ("search", "overview", 0, True, False),
+            ("search", "overview", 0, True, True),
             ("encode", "queue", 1, True, True),
             ("copy", "overview", 1, True, True),
-            ("validation", "overview", 0, True, False),
+            ("validation", "overview", 0, True, True),
             ("publish", "queue", 1, False, False),
         ):
             with self.subTest(stage=stage):

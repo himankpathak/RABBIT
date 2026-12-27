@@ -21,12 +21,12 @@ class SearchProgress:
         self.publish()
 
     def publish(self, **fields):
-        self.fields.update(fields, updated=time.time())
+        self.fields.update(fields, updated=time.time(), paused_seconds=monitor.paused_seconds())
         monitor.update(search=self.fields.copy())
 
     def __call__(self, stream, line):
         if stream is None:
-            age = max(0, int(time.time() - self.fields["updated"]))
+            age = int(monitor.search_age(self.fields, monitor.paused_seconds(), time.time()))
             log_event(
                 "search_wait",
                 "ab-av1 still running. No progress update for %ds",

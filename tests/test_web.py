@@ -286,6 +286,52 @@ class DashboardTests(unittest.TestCase):
         events = web.events(paths)
         self.assertEqual([events[0]["message"], events[-1]["message"]], ["1-2", "2-2"])
 
+    def test_active_job_follows_claim_and_completion_across_queue_and_history(self):
+        queue = self.enterContext(closing(monitor.open_queue(self.root)))
+        monitor.sync(queue, [("id", "private.mkv", "live", 500, "movie.mp4", 0)])
+        monitor.claim(queue, "id", trace="live-trace")
+        status = self.dash / "status.json"
+        status.write_text(json.dumps({"updated": time.time()}))
+        starting = self.panel("view=queue&live=1")
+        self.assertIn("private.mkv", starting)
+        self.assertNotIn("data-edit=", starting)
+        self.assertNotIn('data-remove="queue"', starting)
+        self.assertNotIn('data-action="next"', starting)
+
+        job = {
+            "trace_id": "live-trace",
+            "job_id": "id",
+            "source": "/library/private.mkv",
+            "stage": "encode",
+            "started": time.time(),
+            "duration_seconds": 40,
+            "out_seconds": 10,
+            "input_bytes": 500,
+        }
+        status.write_text(json.dumps({"updated": time.time(), "current": job}))
+        log = self.root / "encoder-2026-01-01.jsonl"
+        event = dict(job, timestamp="2026-01-01T00:00:00Z", event="started", message="private log")
+        log.write_text(json.dumps(event) + "\n")
+        for view in ("queue", "history"):
+            query = f"view={view}&job=live-trace"
+            live = self.panel(query + "&live=1")
+            self.assertIn('data-job="live-trace"', live)
+            self.assertIn("25%", live)
+            self.assertIn("private log", live)
+            masked = self.panel(query)
+            self.assertIn(web.video_label("id"), masked)
+            self.assertNotIn("private", masked)
+        self.assertNotIn("live-trace", self.panel("view=history&outcome=Failed"))
+        self.assertNotIn("live-trace", self.panel("view=history&live=1&q=other"))
+
+        with log.open("a") as stream:
+            print(json.dumps(dict(event, event="done", action="encode", output_bytes=300)), file=stream)
+        monitor.release(queue, "id", keep=False)
+        self.assertNotIn("live-trace", self.panel("view=queue&live=1"))
+        history = self.panel("view=history&job=live-trace&live=1")
+        self.assertEqual(history.count('data-job="live-trace"'), 1)
+        self.assertIn('data-remove="history"', history)
+
     def test_large_queue_and_history(self):
         queue = self.enterContext(closing(monitor.open_queue(self.root)))
         demo.seed(self.root, queue)

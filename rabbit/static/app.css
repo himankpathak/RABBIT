@@ -55,7 +55,13 @@ h2{font-size:16px;letter-spacing:-.35px;display:flex;align-items:center;gap:8px}
 .heading button{color:var(--dim)}
 .heading .count{background:var(--soft);color:var(--dim);font-size:12px}
 .row{gap:12px;padding:13px 16px;width:100%;border-radius:0;text-align:left;font-size:13px;font-weight:400}
-.row+.row{border-top:1px solid var(--rule)}
+.active-job .position{display:grid;place-items:center;color:var(--mark)}
+.active-job progress{height:5px;margin:6px 0 0}
+.active-job[aria-expanded=true]>.icon{transform:rotate(90deg)}
+.active-job .status,#jobs .status{width:auto;white-space:normal}
+.queue-events{padding:0 16px 12px}
+.queue-events .heading{margin-top:0}
+.row+.row,.queue-events+.row{border-top:1px solid var(--rule)}
 .tile{display:grid;place-items:center;height:34px;width:34px;flex:none;background:var(--soft);color:var(--dim);border-radius:8px}
 .tile .icon{width:18px;height:18px}
 .title{display:block;font-weight:620;font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;letter-spacing:-.12px}

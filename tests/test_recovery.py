@@ -307,6 +307,42 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(post("stop", "new").json["state"], "stopping")
         self.assertEqual(post("resume").status_code, 409)
 
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux process signals")
+    def test_pause_and_resume_search_includes_the_sample_encoder(self):
+        queue = self.start_queue()
+        monitor.sync(queue, [("id", "a.mkv", "live", 8, "a.mp4", 0)])
+        monitor.claim(queue, "id", trace="search")
+        child = """
+import os, signal
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGCONT])
+print(os.getpid(), flush=True)
+signal.sigwait([signal.SIGCONT])
+print(os.getpid(), flush=True)
+"""
+        parent = "import subprocess, sys; subprocess.check_call([sys.executable, '-c', sys.argv[1]])"
+        pids = []
+
+        def progress(stream, line):
+            if stream == "stdout":
+                pids.append(int(line))
+                if len(pids) == 1:
+                    monitor.request_control(self.database, "suspend", "search")
+
+        def resume(event, *args, **kwargs):
+            if event == "suspended":
+                self.assertEqual(monitor.control_state(queue), "suspended")
+                monitor.request_control(self.database, "continue", "search")
+
+        with (
+            monitor.running({"trace_id": "search"}, {}, queue),
+            patch.object(monitor, "event", side_effect=resume),
+        ):
+            result = media.execute([sys.executable, "-c", parent, child], timeout=5, progress=progress)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(pids), 2)
+        self.assertEqual(pids[0], pids[1])
+        self.assertEqual(monitor.control_state(queue), "running")
+
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
     def test_stop_quiet_search_terminates_child_and_preserves_queue(self):
         queue = self.start_queue()

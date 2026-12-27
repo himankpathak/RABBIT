@@ -169,7 +169,7 @@ async function load(page, job, refresh = false, pageNumber) {
 }
 
 function browse(number) {
-  load(view, null, false, number)
+  load(view, view === 'queue' ? selectedJob : null, false, number)
 }
 
 panel.addEventListener('change', e => {
@@ -235,7 +235,7 @@ async function updateDashboard(url, data) {
     if (!result.ok) throw new Error(result.status === 409 ? await result.text() : 'Unable to update the dashboard.')
     if (requestId !== generation) return
     document.querySelector('.history')?.classList.remove('inspecting')
-    await load(view, null, false, $('page')?.value || 1)
+    await load(view, view === 'queue' ? selectedJob : null, false, $('page')?.value || 1)
   } catch (error) {
     if (requestId === generation) $('notice').textContent = error.message
   } finally {
@@ -257,9 +257,12 @@ document.addEventListener('click', e => {
   if (!masked && !changingQueue && b.dataset.remove) confirmRemoval(b)
   if (b.dataset.action) changeQueue(b)
   if (b.dataset.page) browse(b.dataset.page)
-  if (b.dataset.view) navigate(b.dataset.view)
-  if (b.dataset.job) {
-    if (view === 'history') load('detail', b.dataset.job)
+  if (b.dataset.view) navigate(b.dataset.view, b.dataset.job)
+  else if (b.dataset.job) {
+    if (view === 'queue') {
+      const open = b.getAttribute('aria-expanded') === 'true'
+      load('queue', open ? null : b.dataset.job, false, $('page')?.value || 1)
+    } else if (view === 'history') load('detail', b.dataset.job)
     else navigate('history', b.dataset.job)
   }
   if (b.id === 'back') document.querySelector('.history').classList.remove('inspecting')

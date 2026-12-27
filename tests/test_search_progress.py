@@ -124,6 +124,11 @@ sys.exit(1)
                     self.assertIn("92.8", html)
                     self.assertEqual("private.mkv" in html, bool(live))
 
+                active.update(suspended_at=now - 20, paused_seconds=30)
+                active["search"]["paused_seconds"] = 10
+                (state / "status.json").write_text(json.dumps({"updated": now, "current": active}))
+                self.assertIn("Last progress 25s ago", client.get("/panel").text)
+
                 active["search"] = {"target": 96, "attempt": 1, "phase": "Preparing", "updated": now}
                 active["predicted_bytes"] = 500_000_000
                 (state / "status.json").write_text(json.dumps({"updated": now, "current": active}))

@@ -9,7 +9,6 @@ import signal
 import subprocess
 import tempfile
 import threading
-import time
 from contextlib import contextmanager, suppress
 from fractions import Fraction
 from typing import NamedTuple
@@ -46,14 +45,6 @@ def run_mux(args):
                     )
                 except ValueError, KeyError:
                     pass
-                if value != "end" and monitor.stop_requested(proc):
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                    raise monitor.Interrupted("Stopped by operator")
                 values.clear()
         code = proc.wait()
         errors.seek(0)
@@ -64,7 +55,6 @@ def run_mux(args):
 def tool_process(args, *, group=False, stderr=subprocess.PIPE):
     """Keep ab-av1 and its FFmpeg children together when stopping a search."""
     monitor.check_interrupted()
-    group = group and os.name == "posix"
 
     def shutdown(signum, frame):
         raise SystemExit(128 + signum)
@@ -90,13 +80,13 @@ def tool_process(args, *, group=False, stderr=subprocess.PIPE):
                 signal.signal(signal.SIGTERM, previous)
 
 
-def read_pipes(proc, *, timeout=None, progress=None):
-    """Drain both pipes and check for Stop even while a tool is silent."""
+def read_pipes(proc, *, timeout=None, progress=None, group=False):
+    """Check for Pause and Stop even while a tool is silent."""
     with selectors.DefaultSelector() as selector:
         for name in ("stdout", "stderr"):
             if pipe := getattr(proc, name):
                 selector.register(pipe, selectors.EVENT_READ, name)
-        started = last_output = last_check = time.monotonic()
+        started = last_output = last_check = monitor.active_clock()
         while True:
             if selector.get_map():
                 ready = selector.select(timeout=0.5)
@@ -106,11 +96,11 @@ def read_pipes(proc, *, timeout=None, progress=None):
                     break
                 except subprocess.TimeoutExpired:
                     ready = []
-            now = time.monotonic()
+            now = monitor.active_clock()
             if timeout is not None and now - started >= timeout:
                 raise subprocess.TimeoutExpired(proc.args, timeout)
             if now - last_check >= 0.5:
-                monitor.check_interrupted()
+                monitor.check_interrupted(proc, group=group)
                 last_check = now
             if ready:
                 last_output = now
@@ -136,10 +126,11 @@ def stdout_lines(proc):
 
 
 def stream_command(args, progress, timeout=None):
-    with tool_process(args, group=progress is not None) as proc:
+    group = progress is not None and os.name == "posix"
+    with tool_process(args, group=group) as proc:
         output = {"stdout": bytearray(), "stderr": bytearray()}
         tails = {"stdout": b"", "stderr": b""}
-        for name, chunk in read_pipes(proc, progress=progress, timeout=timeout):
+        for name, chunk in read_pipes(proc, progress=progress, timeout=timeout, group=group):
             output[name].extend(chunk)
             if progress:
                 lines = (tails[name] + chunk).split(b"\n")
@@ -153,7 +144,7 @@ def stream_command(args, progress, timeout=None):
 
 
 def execute(args, timeout=None, *, progress=None):
-    started = time.monotonic()
+    started = monitor.active_clock()
     event("command", "Starting %s", args[0], command=args, timeout_seconds=timeout)
     if "-progress" in args:
         result = run_mux(args)
@@ -167,7 +158,7 @@ def execute(args, timeout=None, *, progress=None):
         result.returncode,
         tool=args[0],
         exit_code=result.returncode,
-        seconds=round(time.monotonic() - started, 3),
+        seconds=round(monitor.active_clock() - started, 3),
         stderr=result.stderr if result.returncode or log.isEnabledFor(logging.DEBUG) else None,
     )
     return result

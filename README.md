@@ -46,7 +46,9 @@ If a video fails or needs review, check History and the reports in `/errors`. Th
 
 ## Dashboard
 
-The dashboard refreshes every two seconds by default. In Queue, choose **Edit job** to change the destination folder, filename or encoding profile before the job starts. **Stop** lets you finish the current job or restart it later. During encoding or passthrough, **Pause** keeps your progress as long as RABBIT stays running.
+The dashboard refreshes every two seconds by default. Choose **View log** on Overview to open the active video in Queue. You can also select it in History to follow its progress and events.
+
+In Queue, choose **Edit job** to change the destination folder, filename or encoding profile before the job starts. **Stop** lets you finish the current job or restart it later. **Pause** and **Resume** work during VMAF search, encoding, passthrough and validation. Keep RABBIT running to preserve your progress.
 
 Use the trash icon to remove a waiting job. You can add it again by scanning its folder.
 

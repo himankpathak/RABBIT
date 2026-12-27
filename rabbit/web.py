@@ -248,12 +248,12 @@ def pagination(total, *, size, page=None):
     }
 
 
-def queue_page(view, online):
+def queue_page(view, online, current):
     size = UP_NEXT if view == "overview" else PAGE_SIZE
     page = 1 if view == "overview" else None
     database = DASH / "queue.sqlite3"
     if not online or not database.exists():
-        return [], pagination(0, size=size), None, None
+        return [], pagination(0, size=size), None, current
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
@@ -268,8 +268,24 @@ def queue_page(view, online):
         rows = db.execute(
             "SELECT *" + available + " ORDER BY position LIMIT ? OFFSET ?", (size, pager["offset"])
         ).fetchall()
-        trace = db.execute("SELECT active FROM control").fetchone()[0] if control else None
-        return rows, pager, control, trace
+        if control:
+            trace = db.execute("SELECT active FROM control").fetchone()[0]
+            if not trace or control in ("idle", "paused"):
+                current = None
+            elif not current or current.get("trace_id") != trace:
+                # A claim can reach SQLite before the worker publishes its first heartbeat.
+                running = db.execute("SELECT id, name FROM queue WHERE running=1").fetchone()
+                current = {
+                    "trace_id": trace,
+                    "job_id": running["id"],
+                    "source": f"/library/{running['name']}",
+                    "stage": "starting",
+                }
+        return rows, pager, control, current
+
+
+def log_paths():
+    return sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True)
 
 
 def live_data(view):
@@ -279,12 +295,14 @@ def live_data(view):
         status = {}
     online = time.time() - status.get("updated", 0) < max(15, REFRESH * 4)
     current = status.get("current") if online else None
-    paths = sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True) if view != "queue" else []
+    paths = log_paths() if view != "queue" else []
     jobs = summaries(paths) if view not in ("logs", "queue") else []
     return online, current, jobs, paths
 
 
-def history_page(jobs, selected, masked):
+def history_page(jobs, current, selected, masked):
+    if current and any(job["trace_id"] == current["trace_id"] for job in jobs):
+        current = None
     query = request.args.get("q", "").strip().casefold()
     outcome = request.args.get("outcome")
 
@@ -300,7 +318,8 @@ def history_page(jobs, selected, masked):
             if (not outcome or job["label"] == outcome)
             and (not query or query in display_name(job).casefold())
         ]
-    # Opening a specific job from Overview should also reveal its row.
+        if current and (outcome or query not in display_name(current).casefold()):
+            current = None
     page = None
     if selected:
         for index, job in enumerate(jobs):
@@ -308,7 +327,14 @@ def history_page(jobs, selected, masked):
                 page = index // PAGE_SIZE + 1
                 break
     pager = pagination(len(jobs), size=PAGE_SIZE, page=page)
-    return jobs[pager["offset"] : pager["last"]], pager
+    jobs = jobs[pager["offset"] : pager["last"]]
+    if page is None:
+        prefer_live = not selected and pager["page"] == 1
+        if current and (prefer_live or selected == current["trace_id"] or not jobs):
+            selected = current["trace_id"]
+        else:
+            selected = jobs[0]["trace_id"] if jobs else None
+    return jobs, pager, current, selected
 
 
 def history_bitrates(job):
@@ -494,25 +520,21 @@ def panel():
     selected = request.args.get("job")
     masked = request.args.get("live") != "1"
     online, current, jobs, paths = live_data(view)
-    queue = pager = control = active_trace = None
+    queue = pager = control = None
     revision = history_revision(jobs) if view == "history" and jobs and not masked else None
-    inspecting_live = bool(selected and current and current.get("trace_id") == selected)
     if view in ("overview", "queue"):
-        queue, pager, control, active_trace = queue_page(view, online)
-        # The heartbeat can still describe the previous job just after a claim.
-        if control and (not active_trace or current and current.get("trace_id") != active_trace):
-            current = None
+        queue, pager, control, current = queue_page(view, online, current)
         jobs = jobs[:RECENT]
     elif view == "history":
-        jobs, pager = history_page(jobs, selected, masked)
-        if jobs and not inspecting_live and not any(j["trace_id"] == selected for j in jobs):
-            selected = jobs[0]["trace_id"]
+        jobs, pager, current, selected = history_page(jobs, current, selected, masked)
+    active_trace = current.get("trace_id") if current else None
+    inspecting_live = bool(selected and active_trace == selected)
     job = next((r for r in jobs if r["trace_id"] == selected), None)
     rows, steps = [], []
     if view == "logs":
         rows = events(paths)
-    elif view in ("history", "detail") and (job or inspecting_live):
-        rows = events(paths, selected)
+    elif view in ("history", "detail", "queue") and (job or inspecting_live):
+        rows = events(log_paths() if view == "queue" else paths, selected)
         if job:
             job = history_bitrates(job)
         steps = timeline.build(rows, job or current, masked)
@@ -547,13 +569,13 @@ def panel():
             )
             if current.get("estimated_retained_bytes") is not None:
                 current["predicted_bytes"] = search["video_bytes"] + current["estimated_retained_bytes"]
-    elapsed = percent = eta = None
-    if current:
-        elapsed = (
-            current.get("suspended_at", time.time())
-            - current["started"]
-            - current.get("paused_seconds", 0)
-        )
+    elapsed = percent = eta = search_age = None
+    if current and "started" in current:
+        now = current.get("suspended_at", time.time())
+        paused = current.get("paused_seconds", 0)
+        elapsed = now - current["started"] - paused
+        if search:
+            search_age = monitor.search_age(search, paused, now)
     if current and current.get("duration_seconds") and (
         current.get("stage") in ("encode", "copy") or current.get("checking_decode")
     ):
@@ -589,7 +611,7 @@ def panel():
         eta=eta,
         elapsed=elapsed,
         search=search,
-        search_age=time.time() - search["updated"] if search else None,
+        search_age=search_age,
     )
 
 
@@ -649,7 +671,7 @@ def remove():
                 abort(400)
             monitor.remove_queued(DASH / "queue.sqlite3", key, data["added"])
         elif kind in ("history", "all"):
-            paths = sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True)
+            paths = log_paths()
             remove_history(paths, kind, key)
         else:
             abort(400)

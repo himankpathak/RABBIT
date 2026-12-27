@@ -34,7 +34,7 @@ Check **Last progress** on Overview or open **Logs** for individual sample score
 
 Before saving an MP4, RABBIT checks the duration, chapters, tracks, codecs, video dimensions, audio settings and any tags you asked it to remove. With `[media].verify_decode` enabled (the default), FFmpeg also decodes the video and audio to check for errors. The progress bar resets for this check.
 
-Stopping during validation discards the temporary MP4. To keep the result if it passes, choose **Stop → Finish this file and pause**.
+**Pause** keeps the temporary MP4 and your place in validation. **Resume** continues the check. Stopping during validation discards the temporary MP4. To keep the result if it passes, choose **Stop → Finish this file and pause**.
 
 ## Logs and sample cache
 

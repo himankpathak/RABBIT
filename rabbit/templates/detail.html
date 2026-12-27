@@ -29,32 +29,7 @@
   <div class="legend">{% for name,t in stages.items() %}<span>{{ name|replace('_',' ')|capitalize }} <b>{{ t|duration if t>=1 else '<1s' }}</b></span>{% endfor %}</div>
   {% endif %}
 {% elif inspecting_live %}
-  <h1>{{ current.source|filename }}</h1>{{ paths(current) }}<p class="sub">In progress</p>
+  <h1>{{ current.source|filename }}</h1>{{ paths(current) }}<p class="sub">{{ live_status() }}</p>
 {% endif %}
-{% if steps %}
-<div class="heading"><h2>Job timeline</h2></div>
-<ol class="timeline">
-  {% for step in steps %}
-  <li class="{{ step.tone }}">
-    <time datetime="{{ step.time }}" title="{{ step.time|localtime }}">{{ step.time|localtime('%H:%M:%S') }}</time>
-    <div>
-      <strong>{{ step.title }}</strong>
-      {% if step.parts %}<p>{{ step.parts|join(' · ') }}</p>{% endif %}
-      {% if step.trials %}
-      <details>
-        <summary>{{ step.trials|length }} CRF {{ 'test' if step.trials|length == 1 else 'tests' }} {{ icon('chev') }}</summary>
-        {% for trial in step.trials %}<p>{{ trial }}</p>{% endfor %}
-      </details>
-      {% endif %}
-    </div>
-  </li>
-  {% endfor %}
-</ol>
-{% endif %}
-{% if rows %}
-<details id="technical-log">
-  <summary>Technical log{% if truncated %} · Last 200 events{% endif %} {{ icon('chev') }}</summary>
-  {{ log(rows) }}
-</details>
-{% endif %}
+{% include 'events.html' %}
 </div>

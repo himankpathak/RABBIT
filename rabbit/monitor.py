@@ -7,7 +7,7 @@ import signal
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from .history import event
@@ -298,16 +298,38 @@ def release(db, key, *, keep, delay=0):
         db.execute("UPDATE control SET interrupt=NULL, active=NULL, hold=NULL")
 
 
-def check_interrupted():
-    """Honor Stop and Move to back outside the pausable FFmpeg mux."""
-    if _queue and _active:
-        interrupt = _queue.execute("SELECT interrupt FROM control").fetchone()[0]
-        if interrupt and interrupt == _active["job"]["trace_id"]:
-            raise Interrupted("Stopped by operator")
+def paused_seconds():
+    return _active.get("metrics", {}).get("paused_seconds", 0)
 
 
-def stop_requested(proc=None):
-    """Handle controls at an FFmpeg progress boundary. The demo has no child."""
+def search_age(search, paused, now):
+    since_update = paused - search.get("paused_seconds", 0)
+    return max(0, now - search["updated"] - since_update)
+
+
+def active_clock():
+    """Monotonic time excluding operator pauses, for tool timeouts and timings."""
+    return time.monotonic() - paused_seconds()
+
+
+def check_interrupted(proc=None, *, group=False):
+    if stop_requested(proc, group=group):
+        raise Interrupted("Stopped by operator")
+
+
+def _signal_tool(proc, sig, group):
+    # Only ab-av1 has a private process group. Other tools share the worker's group.
+    if group:
+        if proc.returncode is not None:
+            return
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, sig)
+    else:
+        proc.send_signal(sig)
+
+
+def stop_requested(proc=None, *, group=False):
+    """Pause the current tool, or wait between tools before starting more work."""
     if not _queue or not _active:
         return False
     key = _active["job"]["trace_id"]
@@ -315,10 +337,9 @@ def stop_requested(proc=None):
     if hold != "pausing":
         return interrupt == key
 
-    # Signal only our own child. The heartbeat and dashboard must stay responsive.
     try:
         if proc is not None:
-            proc.send_signal(signal.SIGSTOP)
+            _signal_tool(proc, signal.SIGSTOP, group)
             if proc.returncode is not None:
                 return False
             status = os.waitid(os.P_PID, proc.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
@@ -331,19 +352,21 @@ def stop_requested(proc=None):
                 return _queue.execute("SELECT interrupt FROM control").fetchone()[0] == key
         started = time.monotonic()
         update(suspended_at=time.time())
-        event("suspended", "Paused FFmpeg in place")
+        event("suspended", "Paused current job in place")
         while True:
             interrupt, hold = _queue.execute("SELECT interrupt, hold FROM control").fetchone()
-            if hold != "suspended" or (proc is not None and proc.poll() is not None):
+            if proc is not None and proc.poll() is not None:
+                raise RuntimeError(f"{proc.args[0]} exited while paused")
+            if hold != "suspended":
                 break
             time.sleep(0.25)
     finally:
         # Never leave Popen waiting on a stopped child, even on a database error.
         if proc is not None:
-            proc.send_signal(signal.SIGCONT)
+            _signal_tool(proc, signal.SIGCONT, group)
     seconds = time.monotonic() - started
     metrics = _active["metrics"]
-    metrics["paused_seconds"] = round(metrics.get("paused_seconds", 0) + seconds, 3)
+    metrics["paused_seconds"] = round(paused_seconds() + seconds, 3)
     _active.pop("suspended_at")
     event("pause_ended", "Paused for %.1f seconds", seconds, paused_seconds=round(seconds, 3))
     return interrupt == key
