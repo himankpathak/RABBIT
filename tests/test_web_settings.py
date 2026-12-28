@@ -1,12 +1,15 @@
 """Exercise the live configuration editor with a private state directory."""
 
+import json
 import os
 import tempfile
+import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from rabbit import settings, web
+from rabbit import monitor, settings, web
 from tests.login import sign_in
 
 
@@ -28,6 +31,7 @@ class SettingsEditorTests(unittest.TestCase):
             patch.multiple(
                 web,
                 STATE=self.state,
+                DASH=self.state / "dashboard",
                 config=self.current,
                 USERNAME=self.auth[0],
                 PASSWORD=self.auth[1].encode(),
@@ -67,22 +71,21 @@ class SettingsEditorTests(unittest.TestCase):
         )
         self.assertFalse(self.file.exists())
 
-    def test_upload_backup_restart_and_stale_editor(self):
+    def test_save_updates_dashboard_and_preserves_backup_and_stale_editor_checks(self):
         settings.create_example(self.state)
         text = "# Keep comments\n[encode]\nbaseline_vmaf = 97\n[dashboard]\npage_size = 15\n"
         result = self.save(text)
         self.assertEqual(result.status_code, 200)
-        self.assertTrue(result.json["pending"])
         self.assertEqual(self.get()["text"], text)
         self.assertEqual(self.file.read_text(), text)
         self.assertEqual((self.state / "config.local.toml.bak").read_text(), self.original["text"])
-        self.assertEqual(web.config["dashboard"]["page_size"], 10)
+        with closing(monitor.open_queue(self.state)) as queue:
+            monitor.sync(queue, [(str(i), f"{i}.mkv", "live", 42, f"{i}.mp4", i) for i in range(20)])
+        (web.DASH / "status.json").write_text(json.dumps({"updated": time.time()}))
+        panel = self.client.get("/panel?view=queue&live=1").get_data(as_text=True)
+        self.assertIn("1–15 of 20", panel)
         self.assertEqual(self.save("[encode]\nbaseline_vmaf=96").status_code, 409)
         self.assertEqual(self.file.read_text(), text)
-        with patch.object(web, "config", settings.load()):
-            self.assertEqual(web.config["dashboard"]["page_size"], 15)
-            self.assertEqual(web.config["encode"]["baseline_vmaf"], 97)
-            self.assertFalse(self.get()["pending"])
 
     def test_shared_retention_and_legacy_overrides(self):
         self.assertEqual(self.current["watch"]["retention_days"], 90)

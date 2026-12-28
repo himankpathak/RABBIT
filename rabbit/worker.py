@@ -26,7 +26,10 @@ log = logging.getLogger(__name__)
 
 
 def load_config(args):
-    config = settings.load(args.config)
+    return apply_options(args, settings.load(args.config))
+
+
+def apply_options(args, config):
     e = config["encode"]
     if args.downscale_4k is not None:
         e["downscale_4k_to_1080p"] = args.downscale_4k
@@ -1032,6 +1035,13 @@ def main():
         raise
 
 
+def configure_tools(cfg, state):
+    versions = media.check_tools(cfg["encode"]["enabled"], cfg["encode"]["pixel_format"])
+    # Avoid reusing quality estimates from a different encoder or scoring build.
+    build_id = hashlib.sha256(repr(versions).encode()).hexdigest()[:16]
+    os.environ["XDG_CACHE_HOME"] = str(state / "cache" / build_id)
+
+
 def run_worker(args, cfg, parser):
     w = cfg["watch"]
     watch, output, state = [Path(w[k]).resolve() for k in ("watch_dir", "output_dir", "state_dir")]
@@ -1052,10 +1062,7 @@ def run_worker(args, cfg, parser):
     state.mkdir(parents=True, exist_ok=True)
     if not args.config and not args.dry_run:
         settings.create_example(state)
-    versions = media.check_tools(cfg["encode"]["enabled"], cfg["encode"]["pixel_format"])
-    # Avoid reusing quality estimates from a different encoder or scoring build.
-    build_id = hashlib.sha256(repr(versions).encode()).hexdigest()[:16]
-    os.environ["XDG_CACHE_HOME"] = str(state / "cache" / build_id)
+    configure_tools(cfg, state)
     db = sqlite3.connect(":memory:" if args.dry_run else state / "jobs.sqlite3")
     init_database(db)
     if not args.dry_run:
@@ -1070,25 +1077,52 @@ def run_worker(args, cfg, parser):
         if not args.dry_run:
             prune_cache(state, w["retention_days"])
         return scan(args, cfg, db, {})
-    interval = max(1, cfg.get("dashboard", {}).get("refresh_seconds", 2))
-    queue, _stop = monitor.start(state, interval)
+    return run_queue(args, cfg, db)
+
+
+def reload_settings(args, cfg, state, changes):
+    if args.config or not (candidate := changes.read(state, cfg)):
+        return cfg
+    try:
+        apply_options(args, candidate)
+        if any(candidate["encode"][k] != cfg["encode"][k] for k in ("enabled", "pixel_format")):
+            configure_tools(candidate, state)
+        if any(candidate["watch"][k] != cfg["watch"][k] for k in ("log_level", "retention_days")):
+            history.configure(candidate["watch"], state, args.dry_run)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        log.error("Keeping previous settings. Cannot apply %s: %s", settings.LOCAL, exc)
+        return cfg
+    event("settings", "Loaded %s", settings.LOCAL, config=candidate)
+    return candidate
+
+
+def run_queue(args, cfg, db):
+    state = Path(cfg["watch"]["state_dir"]).resolve()
+    queue, stop = monitor.start(state, lambda: max(1, cfg["dashboard"]["refresh_seconds"]))
+    changes = settings.LocalChanges()
     previous_state = None
     last_cleanup = None
-    while True:
-        try:
-            today = datetime.now(UTC).date()
-            if today != last_cleanup:
-                prune_cache(state, w["retention_days"])
-                last_cleanup = today
-            mode = monitor.control_state(queue)
-            if mode != previous_state:
-                event("queue_state", "Queue is %s", mode, queue_state=mode)
-                previous_state = mode
-            if process_queue(args, cfg, db, queue):
-                continue
-        except OSError:
-            log.exception("Queue check failed, retrying")
-        time.sleep(w["poll_interval"])
+    try:
+        while True:
+            cfg = reload_settings(args, cfg, state, changes)
+            w = cfg["watch"]
+            try:
+                cleanup = (datetime.now(UTC).date(), w["retention_days"])
+                if cleanup != last_cleanup:
+                    prune_cache(state, w["retention_days"])
+                    last_cleanup = cleanup
+                mode = monitor.control_state(queue)
+                if mode != previous_state:
+                    event("queue_state", "Queue is %s", mode, queue_state=mode)
+                    previous_state = mode
+                if process_queue(args, cfg, db, queue):
+                    continue
+            except OSError:
+                log.exception("Queue check failed, retrying")
+            time.sleep(w["poll_interval"])
+    finally:
+        stop.set()
+        queue.close()
 
 
 if __name__ == "__main__":

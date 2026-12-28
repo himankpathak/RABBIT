@@ -65,7 +65,7 @@
       <input id="settings-file" type="file" accept=".toml" hidden>
     </div>
     <textarea id="settings-text" spellcheck="false" autocapitalize="off" required wrap="off"></textarea>
-    <p class="hint">Save to /state, then restart RABBIT when the queue is idle. Keep passwords in your stack settings.</p>
+    <p class="hint">New settings apply to the next job. The current job keeps its settings.</p>
     <div class="tools">
       <p id="settings-message" role="status"></p>
       <button type="submit" id="settings-save" class="btn">Save settings</button>

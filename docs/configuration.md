@@ -5,9 +5,10 @@ RABBIT creates [a starter file](../config.local.example.toml) in the state folde
 1. Click the eye icon to show filenames, then open **Settings**.
 2. Edit the text or choose **Open file** to load your own TOML file (UTF-8, up to 16 KiB). **Download** saves a copy of the text in the editor.
 3. Choose **Save settings**. RABBIT checks the file and replaces your overrides. It keeps the previous version in `config.local.toml.bak`.
-4. Restart RABBIT when the queue is idle. Saving changes leaves the current encode running.
 
-You can also edit the file directly in the folder you mounted at `/state` (`STATE_PATH` in Compose). To use your own settings from the first job, put the file there before startup. Set mount points in Docker. In the dashboard you can choose folders inside those mounts.
+The dashboard updates on its next refresh. The worker reads changes between jobs, including retries. A running or paused job keeps its settings through validation. Files already in the queue use the new defaults when they start. Profiles you chose during import or in **Edit job** still take priority.
+
+You can also edit the file directly in the folder you mounted at `/state` (`STATE_PATH` in Compose). Replace the whole file in one step to avoid loading a partial edit. If validation fails, RABBIT logs the error and keeps the last valid settings. Set mount points in Docker. In the dashboard you can choose folders inside those mounts.
 
 ## Docker and Portainer
 

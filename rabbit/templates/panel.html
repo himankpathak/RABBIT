@@ -60,7 +60,7 @@
 </div>
 {% endif %}
 {% endmacro %}
-<div data-status="{{ 'Worker online' if online else 'No heartbeat' }}" data-online="{{ 1 if online else 0 }}">
+<div data-refresh="{{ refresh }}" data-status="{{ 'Worker online' if online else 'No heartbeat' }}" data-online="{{ 1 if online else 0 }}">
 {% if control %}
 {% set empty_queue = not pager.total and control in ('idle','paused') %}
 {% set can_pause = current and current.stage in ('search','encode','copy','validation') %}

@@ -183,6 +183,11 @@ class Library:
                 pending.extend(current / name for name in reversed(folders))
 
 
+def default_profile(config, name):
+    folder, _, _ = name.partition("/")
+    return config["watch"].get("folders", {}).get(folder, config["encode"]["profile"])
+
+
 def plan(config, state, data):
     """Preview and commit share eligibility checks. A changed selection needs a new preview."""
     w = config["watch"]
@@ -265,9 +270,7 @@ def plan(config, state, data):
             counts["conflicts"] += 1
             existing.append(str(dest))
             continue
-        default = config["encode"]["profile"]
-        if len(source.parts) > 1:
-            default = w.get("folders", {}).get(source.parts[0], default)
+        default = default_profile(config, str(source))
         candidates.append((key, str(source), default, signature[0], str(dest), profile))
 
     database = state / "dashboard" / "queue.sqlite3"

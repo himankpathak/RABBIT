@@ -31,10 +31,10 @@ class DashboardTests(unittest.TestCase):
                 PASSWORD=self.auth[1].encode(),
                 DASH=self.dash,
                 LOGS=self.root,
-                PAGE_SIZE=10,
-                UP_NEXT=5,
-                RECENT=3,
             )
+        )
+        self.enterContext(
+            patch.dict(web.config["dashboard"], page_size=10, overview_queue_size=5, overview_history_size=3)
         )
         self.client = web.app.test_client()
         self.assertEqual(sign_in(self.client, *self.auth).status_code, 303)
@@ -415,7 +415,7 @@ class DashboardTests(unittest.TestCase):
             filtered = self.panel("view=history&live=1&outcome=Failed")
             return re.search(r'data-remove="all" data-key="([^"]+)"', filtered)[1]
 
-        self.enterContext(patch.object(web, "PAGE_SIZE", 1))
+        self.enterContext(patch.dict(web.config["dashboard"], page_size=1))
         append("old")
         append("failure", "failed")
         self.assertNotIn("data-remove=", self.panel("view=history"))

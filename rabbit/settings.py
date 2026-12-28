@@ -1,8 +1,9 @@
-"""Shared startup settings for the RABBIT worker and dashboard."""
+"""Shared settings for the RABBIT worker and dashboard."""
 
 import logging
 import math
 import os
+import stat
 import tempfile
 import tomllib
 from pathlib import Path
@@ -211,8 +212,8 @@ def validate(config):
                 raise ValueError(f"Expected five numbers in the {codec} profile limits")
 
 
-def save_local(state, data, current):
-    """Replace only the private overrides, leaving the running configuration untouched."""
+def checked_local(data, current):
+    """Build a complete snapshot without moving any open databases or mounts."""
     if not data.strip():
         raise ValueError("Choose a nonempty TOML file.")
     overrides = parse_local(data)
@@ -225,11 +226,45 @@ def save_local(state, data, current):
         ):
             raise ValueError(f"Change {key} on the server, outside the dashboard.")
     validate(candidate)
+    return candidate
+
+
+class LocalChanges:
+    """Only parse the persistent TOML when a save or an external edit changes it."""
+
+    revision = None
+
+    def read(self, state, current):
+        path = state / LOCAL
+        try:
+            info = path.lstat()
+            revision = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+            if self.revision == revision:
+                return None
+            if not stat.S_ISREG(info.st_mode):
+                self.revision = revision
+                raise ValueError(f"Expected a regular file at {path}")
+            data = path.read_bytes()
+            self.revision = revision
+            candidate = checked_local(data, current)
+            if candidate != current:
+                return candidate
+        except FileNotFoundError:
+            self.revision = None
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+            logging.getLogger(__name__).warning(
+                "Keeping previous settings. Cannot reload %s: %s", LOCAL, exc
+            )
+        return None
+
+
+def save_local(state, data, current):
+    candidate = checked_local(data, current)
     previous = read_local(state)
     if previous is not None and previous != data:
         atomic_write(state / (LOCAL + ".bak"), previous)
     atomic_write(state / LOCAL, data)
-    return candidate != current
+    return candidate
 
 
 def atomic_write(path, data):

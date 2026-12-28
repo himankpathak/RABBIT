@@ -82,6 +82,49 @@ class LibraryTests(unittest.TestCase):
     def work(self):
         return worker.process_queue(self.args, self.cfg, self.jobs, self.queue)
 
+    def test_save_during_work_only_changes_subsequent_queued_files(self):
+        for name in ("Two", "Three", "Four"):
+            self.fixture(f"Shows/Café/{name}.mkv")
+        self.add()
+        local = self.state / settings.LOCAL
+        local.write_text("[encode]\nbaseline_vmaf=97")
+        args = SimpleNamespace(
+            **vars(self.args), config=None, downscale_4k=None, profile=None, quality=None
+        )
+        seen = []
+
+        def process(path, dest, signature, config, *args, **kwargs):
+            if not seen:
+                revision = self.client.get("/settings", headers=self.headers).json["revision"]
+                response = self.client.post(
+                    "/settings",
+                    content_type="application/toml",
+                    headers={**self.headers, "If-Match": f'"{revision}"'},
+                    data="[encode]\nbaseline_vmaf=96\nprofile='anime'\n[media]\nremove_tags=['title']",
+                )
+                self.assertEqual(response.status_code, 200)
+            elif len(seen) == 1:
+                local.write_text("[encode]\nbaseline_vmaf=101")
+            elif len(seen) == 2:
+                local.write_text("[encode]\nbaseline_vmaf=95")
+            encode = config["encode"]
+            seen.append((encode["baseline_vmaf"], encode["profile"], config["media"]["remove_tags"]))
+
+        env = {key.upper(): self.w[key] for key in ("watch_dir", "output_dir", "error_dir", "state_dir")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("rabbit.worker.process", side_effect=process),
+            patch("rabbit.worker.time.sleep", side_effect=StopIteration),
+            self.assertLogs("rabbit.settings", level="WARNING"),
+            self.assertRaises(StopIteration),
+        ):
+            worker.run_queue(args, worker.load_config(args), self.jobs)
+        self.assertEqual(
+            seen,
+            [(97, "live", []), (96, "anime", ["title"]), (96, "anime", ["title"]), (95, "live", [])],
+        )
+        self.assertFalse(self.waiting())
+
     def test_private_picker(self):
         self.assertEqual(web.app.test_client().post("/library").status_code, 401)
         self.assertEqual(self.client.post("/library", json={}).status_code, 403)
@@ -206,7 +249,7 @@ class LibraryTests(unittest.TestCase):
         }
         a, b, c, d, e = self.waiting()
         monitor.request_control(self.queue_path, "pause")
-        with patch.object(web, "PAGE_SIZE", 2):
+        with patch.dict(self.cfg["dashboard"], page_size=2):
             self.assertEqual(self.move("bottom", [d, b]).json, {"page": 3})
             self.assertEqual(self.waiting(), [a, c, e, b, d])
             self.assertEqual(self.move("top", [d, b]).json, {"page": 1})

@@ -62,7 +62,7 @@ Keep `/state` between upgrades to preserve the queue, history and logs.
 
 ## Configuration
 
-Show filenames and open **Settings** to edit or upload `config.local.toml`. RABBIT saves it in `/state` alongside your queue and history. Restart the container when the queue is idle to apply your changes.
+Show filenames and open **Settings** to edit or upload `config.local.toml`. RABBIT saves it in `/state` alongside your queue and history. The next job uses your new settings, even if it’s already queued. The current job keeps its original settings.
 
 [config.toml](config.toml) lists the defaults. The [configuration guide](docs/configuration.md) covers nested folders, encoding profiles, video quality and file size.
 

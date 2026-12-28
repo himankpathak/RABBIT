@@ -38,17 +38,17 @@ def heartbeat(directory, interval, stop):
     """Keep long searches distinguishable from a stopped container."""
     tmp = directory / "status.tmp"
     while not stop.is_set():
+        seconds = interval()
         active = _active.copy()
         job = active.pop("job", {}).copy()
         metrics = active.pop("metrics", {}).copy()
         try:
-            tmp.write_text(
-                json.dumps({"updated": time.time(), "current": {**job, **metrics, **active}})
-            )
+            current = {**job, **metrics, **active}
+            tmp.write_text(json.dumps({"updated": time.time(), "interval": seconds, "current": current}))
             tmp.replace(directory / "status.json")
         except OSError:
             log.exception("Cannot publish dashboard status")
-        stop.wait(interval)
+        stop.wait(seconds)
 
 
 def open_queue(state):

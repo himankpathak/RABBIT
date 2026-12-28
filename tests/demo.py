@@ -342,7 +342,7 @@ def main():
         state = Path(folder)
         for name in ("library/Series", "library/Films", "library/Encoded", "output/TV"):
             (state / name).mkdir(parents=True)
-        db, stop = monitor.start(state, 1)
+        db, stop = monitor.start(state, lambda: 1)
         active = seed(state, db)
         db.close()
         threading.Thread(target=simulate, args=(active, state), daemon=True).start()

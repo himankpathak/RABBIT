@@ -302,6 +302,11 @@ async function load(page, job, refresh = false, pageNumber) {
     fragment.innerHTML = html
     if (page === 'queue') queueOrder.render(fragment.content)
     const status = fragment.content.firstElementChild.dataset
+    if (status.refresh !== document.body.dataset.refresh) {
+      document.body.dataset.refresh = status.refresh
+      clearInterval(refreshTimer)
+      refreshTimer = setInterval(refreshDashboard, Number(status.refresh) * 1000)
+    }
     $('status').textContent = status.status
     $('status').className = status.online === '1' ? 'online' : 'online off'
     if (refresh) {
@@ -568,12 +573,13 @@ async function exchangeSettings(save) {
     if (settingsRequest !== controller) return
     if (save) {
       closeSettings()
-      showToast(data.pending ? 'Settings saved. Restart RABBIT to apply changes.' : 'Settings saved.')
+      showToast('Settings saved. The next job will use them.')
+      refreshDashboard()
       return
     }
     revision = data.revision
     settingsText.value = data.text
-    settingsStatus(data.pending ? 'Restart RABBIT to apply changes.' : '')
+    settingsStatus('')
   } catch (error) {
     if (settingsRequest === controller) settingsStatus(error.message, true)
   } finally {
@@ -860,9 +866,11 @@ importer.oncancel = e => {
   if (!$('import-close').disabled) closeImport()
 }
 
-privacy(preference('masked', 'true') !== 'false')
-setInterval(() => {
+function refreshDashboard() {
   if (changingQueue || pending || queueOrder.busy() || document.querySelector('dialog[open]') || document.hidden) return
   const page = view === 'history' || view === 'queue' ? $('page')?.value || 1 : null
   load(view, selectedJob, true, page)
-}, Number(document.body.dataset.refresh) * 1000)
+}
+
+let refreshTimer = setInterval(refreshDashboard, Number(document.body.dataset.refresh) * 1000)
+privacy(preference('masked', 'true') !== 'false')

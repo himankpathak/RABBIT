@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from flask import Flask, abort, redirect, render_template, request, session, url_for
+from flask import Flask, abort, g, redirect, render_template, request, session, url_for
 
 from . import library, media, monitor, settings, timeline
 from .history import duration, size
@@ -34,10 +34,6 @@ watch = config["watch"]
 STATE = Path(watch["state_dir"]).resolve()
 LOGS = STATE / watch["log_dir"]
 DASH = STATE / "dashboard"
-REFRESH = max(1, config["dashboard"]["refresh_seconds"])
-PAGE_SIZE = max(1, min(100, config["dashboard"].get("page_size", 10)))
-UP_NEXT = max(1, min(20, config["dashboard"].get("overview_queue_size", 5)))
-RECENT = max(1, min(20, config["dashboard"].get("overview_history_size", 3)))
 USERNAME = os.getenv("WEB_USERNAME") or "admin"
 if ":" in USERNAME or not USERNAME.strip():
     raise ValueError("WEB_USERNAME must contain a name without a colon.")
@@ -49,6 +45,7 @@ except (ValueError, ZoneInfoNotFoundError) as exc:
 _cache = {}
 _lock = threading.Lock()
 _settings_lock = threading.Lock()
+_changes = settings.LocalChanges()
 
 
 @app.before_request
@@ -62,6 +59,20 @@ def require_login():
     if request.endpoint == "home":
         return redirect(url_for("login", next=request.path))
     abort(401)
+
+
+@app.before_request
+def request_settings():
+    global config
+    if request.endpoint in ("login", "logout", "static"):
+        return
+    with _settings_lock:
+        if "RABBIT_DEMO_DIR" not in os.environ:
+            config = _changes.read(STATE, config) or config
+        g.settings = config
+    dashboard = g.settings["dashboard"]
+    g.refresh = max(1, dashboard["refresh_seconds"])
+    g.page_size = max(1, min(100, dashboard.get("page_size", 10)))
 
 
 def valid_form():
@@ -134,7 +145,7 @@ app.add_template_filter(timeline.log_message)
 
 @app.template_filter("media_path")
 def media_path(path):
-    return library.display_path(path, config["watch"])
+    return library.display_path(path, g.settings["watch"])
 
 
 @app.template_filter("filename")
@@ -249,7 +260,9 @@ def pagination(total, *, size, page=None):
 
 
 def queue_page(view, online, current):
-    size = UP_NEXT if view == "overview" else PAGE_SIZE
+    size = g.page_size
+    if view == "overview":
+        size = max(1, min(20, g.settings["dashboard"].get("overview_queue_size", 5)))
     page = 1 if view == "overview" else None
     database = DASH / "queue.sqlite3"
     if not online or not database.exists():
@@ -268,6 +281,11 @@ def queue_page(view, online, current):
         rows = db.execute(
             "SELECT *" + available + " ORDER BY position LIMIT ? OFFSET ?", (size, pager["offset"])
         ).fetchall()
+        rows = [
+            dict(row, profile=library.default_profile(g.settings, row["name"]))
+            if row["added"] else row
+            for row in rows
+        ]
         if control:
             trace = db.execute("SELECT active FROM control").fetchone()[0]
             if not trace or control in ("idle", "paused"):
@@ -293,7 +311,7 @@ def live_data(view):
         status = json.loads((DASH / "status.json").read_text())
     except FileNotFoundError, ValueError:
         status = {}
-    online = time.time() - status.get("updated", 0) < max(15, REFRESH * 4)
+    online = time.time() - status.get("updated", 0) < max(15, status.get("interval", g.refresh) * 4)
     current = status.get("current") if online else None
     paths = log_paths() if view != "queue" else []
     jobs = summaries(paths) if view not in ("logs", "queue") else []
@@ -324,9 +342,9 @@ def history_page(jobs, current, selected, masked):
     if selected:
         for index, job in enumerate(jobs):
             if job["trace_id"] == selected:
-                page = index // PAGE_SIZE + 1
+                page = index // g.page_size + 1
                 break
-    pager = pagination(len(jobs), size=PAGE_SIZE, page=page)
+    pager = pagination(len(jobs), size=g.page_size, page=page)
     jobs = jobs[pager["offset"] : pager["last"]]
     if page is None:
         prefer_live = not selected and pager["page"] == 1
@@ -490,15 +508,16 @@ def masked_event(row, job_ids):
 def home():
     return render_template(
         "index.html",
-        refresh=REFRESH,
-        default_output=library.default_output(config["watch"]),
+        refresh=g.refresh,
+        default_output=library.default_output(g.settings["watch"]),
         demo="RABBIT_DEMO_DIR" in os.environ,
-        profiles=config["profiles"],
+        profiles=g.settings["profiles"],
     )
 
 
 @app.route("/settings", methods=["GET", "POST"])
 def local_settings():
+    global config
     if request.headers.get("X-Encoder-Mode") != "live" or "RABBIT_DEMO_DIR" in os.environ:
         abort(403)
     try:
@@ -513,12 +532,10 @@ def local_settings():
                 if not request.if_match.contains(revision):
                     return {"error": "Settings changed. Reopen the editor before saving."}, 409
                 data = request.get_data()
-                changed = settings.save_local(STATE, data, config)
+                config = settings.save_local(STATE, data, config)
                 revision = hashlib.sha256(data).hexdigest()
-                app.logger.info("Saved %s. Restart pending: %s", settings.LOCAL, changed)
-            else:
-                changed = settings.load(overrides=settings.parse_local(data)) != config
-            return {"text": data.decode("utf-8-sig"), "revision": revision, "pending": changed}
+                app.logger.info("Saved %s", settings.LOCAL)
+            return {"text": data.decode("utf-8-sig"), "revision": revision}
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         return {"error": str(exc)}, 400
     except OSError:
@@ -538,7 +555,8 @@ def panel():
     revision = history_revision(jobs) if view == "history" and jobs and not masked else None
     if view in ("overview", "queue"):
         queue, pager, control, current = queue_page(view, online, current)
-        jobs = jobs[:RECENT]
+        recent = max(1, min(20, g.settings["dashboard"].get("overview_history_size", 3)))
+        jobs = jobs[:recent]
     elif view == "history":
         jobs, pager, current, selected = history_page(jobs, current, selected, masked)
     active_trace = current.get("trace_id") if current else None
@@ -603,7 +621,8 @@ def panel():
     return render_template(
         "panel.html",
         view=view,
-        default_output=library.default_output(config["watch"]),
+        refresh=g.refresh,
+        default_output=library.default_output(g.settings["watch"]),
         demo="RABBIT_DEMO_DIR" in os.environ,
         timezone=TIMEZONE.key,
         masked=masked,
@@ -660,7 +679,7 @@ def import_folder():
     ):
         abort(403)
     try:
-        result = library.plan(config, STATE, data)
+        result = library.plan(g.settings, STATE, data)
         if data["action"] == "add":
             app.logger.info("Queued %d files from %r", result["count"], data["folder"])
         return result
@@ -719,7 +738,7 @@ def move():
         app.logger.exception("Cannot reorder the queue")
         return "Cannot reach the worker queue.", 503
     app.logger.info("Queue move %s for %d jobs", action, len(jobs))
-    return {"page": index // PAGE_SIZE + 1}
+    return {"page": index // g.page_size + 1}
 
 
 @app.post("/remove")
@@ -758,7 +777,7 @@ def destination():
     previous_profile = data.get("previousProfile", "")
     if not isinstance(profile, str) or not isinstance(previous_profile, str):
         abort(400)
-    if profile and profile not in config["profiles"]:
+    if profile and profile not in g.settings["profiles"]:
         abort(400)
     previous_base = data.get("previousBase")
     if previous_base is not None and not isinstance(previous_base, str):
@@ -768,7 +787,7 @@ def destination():
         if path.startswith("/") or previous_base is not None:
             if not path.startswith(("/library/", "/output/")):
                 raise ValueError("Choose a destination inside a mounted folder.")
-            base, path = library.Library(config["watch"]).destination(path)
+            base, path = library.Library(g.settings["watch"]).destination(path)
         monitor.edit(
             DASH / "queue.sqlite3",
             data["id"],
@@ -776,7 +795,7 @@ def destination():
             data["previous"],
             base=base,
             previous_base=previous_base,
-            default=library.default_output(config["watch"]),
+            default=library.default_output(g.settings["watch"]),
             profile=profile,
             previous_profile=previous_profile,
         )

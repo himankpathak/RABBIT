@@ -1,6 +1,6 @@
 # Remove the # from the settings you want to change.
 # See config.toml for defaults and docs/configuration.md for examples.
-# Restart RABBIT after editing.
+# Changes apply to the next job.
 
 [watch]
 # retention_days = 90  # Daily logs and ab-av1 sample caches.
