@@ -48,9 +48,11 @@ If a video fails or needs review, check History and the reports in `/errors`. Th
 
 The dashboard refreshes every two seconds by default. Choose **View log** on Overview to open the active video in Queue. You can also select it in History to follow its progress and events.
 
-In Queue, choose **Edit job** to change the destination folder, filename or encoding profile before the job starts. **Stop** lets you finish the current job or restart it later. **Pause** and **Resume** work during VMAF search, encoding, passthrough and validation. Keep RABBIT running to preserve your progress.
+In **Queue**, show filenames to drag waiting files into order. Right-click a file or tap its handle to move it to the top or bottom. To change several files at once, check their boxes and choose **Move** or **Remove** above the list. Use **Edit job** to change a file’s destination or encoding profile.
 
-Use the trash icon to remove a waiting job. You can add it again by scanning its folder.
+**Stop** lets you finish the current job or restart it later. **Pause** and **Resume** work during VMAF search, encoding, passthrough and validation. Keep RABBIT running to preserve your progress.
+
+Removing a job leaves the original file in place. Scan its folder to add it again.
 
 Search History by filename or folder to see how long each job took, how much space it saved and why RABBIT chose **Encoded** or **Passthrough**. Passthrough keeps the original video and audio streams in the output MP4.
 

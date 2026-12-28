@@ -39,6 +39,201 @@ $('theme').onclick = () => {
 }
 theme(document.documentElement.classList.contains('dark'))
 
+function queueControls() {
+  const menu = $('queue-menu')
+  const selected = new Map()
+  const rows = root => [...root.querySelectorAll('[data-queued]')]
+  const ref = row => ({id:row.dataset.queued, added:Number(row.dataset.added)})
+  let lastChecked, menuJobs, menuScroll, trigger, dragging, dropRow
+
+  function render(root = panel) {
+    const bar = root.querySelector('.selection')
+    if (!bar) {
+      selected.clear()
+      lastChecked = null
+      return
+    }
+    selected.delete(bar.dataset.active)
+    const visible = rows(root)
+    let checked = 0
+    for (const row of visible) {
+      const {id, added} = ref(row)
+      if (selected.get(id)?.added !== added) selected.delete(id)
+      const active = selected.has(id)
+      row.querySelector('.select-job').checked = active
+      row.classList.toggle('selected', active)
+      if (active) checked++
+    }
+    const all = bar.querySelector('#select-page')
+    all.checked = checked === visible.length
+    all.indeterminate = checked > 0 && !all.checked
+    bar.querySelector('#selection-count').textContent = selected.size ? selected.size + ' selected' : ''
+    bar.querySelector('#clear-selection').hidden = bar.querySelector('#selection-actions').hidden = !selected.size
+  }
+
+  function select(row, checked) {
+    const job = ref(row)
+    if (checked) selected.set(job.id, job)
+    else selected.delete(job.id)
+  }
+
+  function jobsFor(row) {
+    if (!row || selected.has(row.dataset.queued)) return [...selected.values()]
+    return [ref(row)]
+  }
+
+  function closeMenu() {
+    menu.hidden = true
+    trigger?.removeAttribute('aria-expanded')
+    trigger = menuJobs = null
+  }
+
+  function openMenu(row, button, x, y) {
+    closeMenu()
+    menuJobs = jobsFor(row)
+    menu.querySelector('[data-move=remove]').hidden = !row
+    menuScroll = scrollY
+    trigger = button
+    trigger.setAttribute('aria-expanded', 'true')
+    const count = $('menu-count')
+    count.hidden = menuJobs.length === 1
+    count.textContent = menuJobs.length + ' selected'
+    const rect = button.getBoundingClientRect()
+    menu.hidden = false
+    menu.style.left = Math.max(8, Math.min(x ?? rect.left, innerWidth - menu.offsetWidth - 8)) + 'px'
+    menu.style.top = Math.max(8, Math.min(y ?? rect.bottom, innerHeight - menu.offsetHeight - 8)) + 'px'
+    menu.querySelector('button').focus({preventScroll:true})
+  }
+
+  panel.addEventListener('click', e => {
+    const row = e.target.closest('[data-queued]')
+    const button = e.target.closest('button')
+    if (button?.matches('.grip, #queue-actions')) return openMenu(row, button)
+    if (button?.id === 'remove-selected') {
+      if (!changingQueue) confirmRemoval(panel.querySelector('.row.selected'), jobsFor())
+      return
+    }
+    if (button?.id === 'clear-selection') {
+      selected.clear()
+      lastChecked = null
+    } else if (e.target.id === 'select-page') {
+      for (const item of rows(panel)) select(item, e.target.checked)
+      lastChecked = null
+    } else if (row && e.target.matches('.select-job')) {
+      const visible = rows(panel)
+      const start = visible.findIndex(item => item.dataset.queued === lastChecked)
+      const end = visible.indexOf(row)
+      const range = e.shiftKey && start >= 0
+        ? visible.slice(Math.min(start, end), Math.max(start, end) + 1) : [row]
+      for (const item of range) select(item, e.target.checked)
+      lastChecked = row.dataset.queued
+    } else return
+    render()
+  })
+
+  panel.addEventListener('contextmenu', e => {
+    const row = e.target.closest('[data-queued]')
+    if (!row) return
+    e.preventDefault()
+    openMenu(row, row.querySelector('.grip'), e.clientX || undefined, e.clientY || undefined)
+  })
+
+  menu.addEventListener('click', e => {
+    const action = e.target.dataset.move
+    if (!action) return
+    const jobs = menuJobs
+    const row = trigger.closest('[data-queued]')
+    trigger.focus({preventScroll:true})
+    closeMenu()
+    if (action === 'remove') confirmRemoval(row, jobs)
+    else updateDashboard('/queue/move', {jobs, action})
+  })
+  menu.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      trigger.focus({preventScroll:true})
+      closeMenu()
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      const buttons = [...menu.querySelectorAll('button:not([hidden])')]
+      const i = buttons.indexOf(document.activeElement) + (e.key === 'ArrowUp' ? -1 : 1)
+      buttons[(i + buttons.length) % buttons.length].focus()
+    }
+  })
+  for (const type of ['pointerdown','focusin']) {
+    document.addEventListener(type, e => {
+      if (!menu.hidden && !menu.contains(e.target)) closeMenu()
+    })
+  }
+  window.addEventListener('resize', closeMenu)
+  window.addEventListener('scroll', () => {
+    if (!menu.hidden && scrollY !== menuScroll) closeMenu()
+  })
+
+  function markDrop(row, side) {
+    if (dropRow) delete dropRow.dataset.drop
+    dropRow = row
+    if (row) row.dataset.drop = side
+  }
+
+  function endDrag() {
+    dragging = null
+    markDrop(null)
+    for (const row of panel.querySelectorAll('.dragging')) row.classList.remove('dragging')
+  }
+
+  panel.addEventListener('dragstart', e => {
+    const row = e.target.closest('[data-queued]')
+    if (!row) return
+    closeMenu()
+    dragging = jobsFor(row)
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', dragging.length + ' queued files')
+    for (const item of rows(panel)) {
+      if (item === row || (dragging.length > 1 && item.classList.contains('selected'))) {
+        item.classList.add('dragging')
+      }
+    }
+  })
+  panel.addEventListener('dragover', e => {
+    if (!dragging) return
+    const row = e.target.closest('[data-queued]')
+    if (!row || row.classList.contains('dragging')) return markDrop(null)
+    e.preventDefault()
+    const rect = row.getBoundingClientRect()
+    markDrop(row, e.clientY < rect.top + rect.height / 2 ? 'before' : 'after')
+  })
+  panel.addEventListener('dragleave', e => {
+    if (!panel.contains(e.relatedTarget)) markDrop(null)
+  })
+  panel.addEventListener('drop', e => {
+    if (!dragging) return
+    e.preventDefault()
+    if (dropRow && dropRow.contains(e.target)) {
+      updateDashboard('/queue/move', {jobs:dragging, action:dropRow.dataset.drop, anchor:ref(dropRow)})
+    }
+    endDrag()
+  })
+  panel.addEventListener('dragend', endDrag)
+
+  function reset() {
+    closeMenu()
+    endDrag()
+    selected.clear()
+    lastChecked = null
+  }
+  function showMoved({jobs, action}) {
+    const moved = new Set(jobs.map(job => job.id))
+    const visible = rows(panel).filter(item => moved.has(item.dataset.queued))
+    const last = action === 'bottom' || action === 'down'
+    visible.at(last ? -1 : 0)?.scrollIntoView({block:'nearest'})
+  }
+  function forget(jobs) {
+    for (const job of jobs) selected.delete(job.id)
+  }
+  return {render, reset, showMoved, forget, busy:() => dragging || !menu.hidden}
+}
+
+const queueOrder = queueControls()
 let changingQueue = false
 let masked = true
 function privacy(hide) {
@@ -47,6 +242,7 @@ function privacy(hide) {
   closeImport()
   closeSettings()
   closeRemoval()
+  queueOrder.reset()
   if ($('settings')) $('settings').hidden = masked
   // Remove private text immediately, even if the replacement request fails.
   panel.replaceChildren()
@@ -93,16 +289,18 @@ async function load(page, job, refresh = false, pageNumber) {
     params.set('q', $('search').value)
     params.set('outcome', $('filter').value)
   }
+  if (page !== 'queue') queueOrder.reset()
   if (page !== 'detail') view = page
   selectedJob = job
   try {
     const result = await dashboardFetch('/panel?' + params, {signal: pending.signal, cache: 'no-store'})
     if (!result.ok) throw new Error()
     const html = await result.text()
-    if (requestId !== generation || (refresh && document.querySelector('dialog[open]'))) return
+    if (requestId !== generation || (refresh && (queueOrder.busy() || document.querySelector('dialog[open]')))) return
     $('notice').textContent = ''
     const fragment = document.createElement('template')
     fragment.innerHTML = html
+    if (page === 'queue') queueOrder.render(fragment.content)
     const status = fragment.content.firstElementChild.dataset
     $('status').textContent = status.status
     $('status').className = status.online === '1' ? 'online' : 'online off'
@@ -184,19 +382,25 @@ function closeRemoval() {
   removal.close()
 }
 
-function confirmRemoval(button) {
-  const {remove:kind, key:id, added} = button.dataset
-  removing = {kind, id}
-  if (kind === 'queue') removing.added = Number(added)
-  const queue = kind === 'queue', all = kind === 'all'
-  $('remove-title').textContent = queue ? 'Remove from queue?' : all ? 'Clear all history?' : 'Delete from history?'
-  $('remove-file').textContent = all ? '' : queue
-    ? button.closest('.row').querySelector('.source-path').textContent
-    : $('inspector').querySelector('.media-path').textContent
-  $('remove-note').textContent = queue ? 'The original file stays in your library. You can queue it again.'
-    : (all ? 'This removes every entry, including jobs outside the current filter. ' : '')
+function confirmRemoval(target, jobs) {
+  if (jobs || target.dataset.remove === 'queue') {
+    const multiple = jobs?.length > 1
+    removing = {kind:'queue', jobs:jobs || [{id:target.dataset.key, added:Number(target.dataset.added)}]}
+    $('remove-title').textContent = 'Remove from queue?'
+    $('remove-file').textContent = multiple ? jobs.length + ' selected files'
+      : target?.closest('.row')?.querySelector('.source-path').textContent || '1 selected file'
+    $('remove-note').textContent = multiple ? 'The original files stay in your library. You can queue them again.'
+      : 'The original file stays in your library. You can queue it again.'
+    $('remove-confirm').textContent = 'Remove'
+  } else {
+    const all = target.dataset.remove === 'all'
+    removing = {kind:target.dataset.remove, id:target.dataset.key}
+    $('remove-title').textContent = all ? 'Clear all history?' : 'Delete from history?'
+    $('remove-file').textContent = all ? '' : $('inspector').querySelector('.media-path').textContent
+    $('remove-note').textContent = (all ? 'This removes every entry, including jobs outside the current filter. ' : '')
       + 'Videos and worker logs stay intact. Completed videos will still be skipped on rescan.'
-  $('remove-confirm').textContent = queue ? 'Remove' : all ? 'Clear history' : 'Delete entry'
+    $('remove-confirm').textContent = all ? 'Clear history' : 'Delete entry'
+  }
   removal.showModal()
 }
 $('remove-cancel').onclick = closeRemoval
@@ -221,6 +425,7 @@ async function changeQueue(button) {
 }
 
 async function updateDashboard(url, data) {
+  if (changingQueue) return
   changingQueue = true
   const requestId = ++generation
   clearTimeout(searchTimer)
@@ -231,10 +436,18 @@ async function updateDashboard(url, data) {
       method:'POST', headers:{'Content-Type':'application/json','X-Encoder-Mode':'live'},
       body:JSON.stringify(data)
     })
-    if (!result.ok) throw new Error(result.status === 409 ? await result.text() : 'Unable to update the dashboard.')
+    const moving = url === '/queue/move'
+    const conflict = result.status === 409 && (moving || data.kind === 'queue')
+    if (!result.ok && !conflict) throw new Error(result.status === 409 ? await result.text() : 'Unable to update the dashboard.')
+    const message = conflict ? await result.text() : ''
+    const page = moving && !conflict ? (await result.json()).page : $('page')?.value || 1
     if (requestId !== generation) return
+    if (conflict) queueOrder.reset()
+    else if (data.kind === 'queue') queueOrder.forget(data.jobs)
+    if (message) showToast(message)
     document.querySelector('.history')?.classList.remove('inspecting')
-    await load(view, view === 'queue' ? selectedJob : null, false, $('page')?.value || 1)
+    await load(view, view === 'queue' ? selectedJob : null, false, page)
+    if (moving && !conflict) queueOrder.showMoved(data)
   } catch (error) {
     if (requestId === generation) $('notice').textContent = error.message
   } finally {
@@ -649,7 +862,7 @@ importer.oncancel = e => {
 
 privacy(preference('masked', 'true') !== 'false')
 setInterval(() => {
-  if (changingQueue || pending || document.querySelector('dialog[open]') || document.hidden) return
+  if (changingQueue || pending || queueOrder.busy() || document.querySelector('dialog[open]') || document.hidden) return
   const page = view === 'history' || view === 'queue' ? $('page')?.value || 1 : null
   load(view, selectedJob, true, page)
 }, Number(document.body.dataset.refresh) * 1000)

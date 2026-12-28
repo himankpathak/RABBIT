@@ -88,6 +88,8 @@ RABBIT skips hidden files, symbolic links, its selected output folder, state and
 
 In **Queue**, choose **Edit job** to browse to another folder, type a full MP4 path or change the profile before a job starts. Pause the queue first if you need time. Restarting keeps the queue, edits and queue pause state. A file interrupted during encoding starts over.
 
+Show filenames to reorder waiting files. Shift-click a checkbox to select a range on the page. You can select more files on other pages, then choose **Move** or **Remove** above the list. Moves keep the selected files in queue order. The active job keeps running and files waiting for a retry keep their delay.
+
 Dashboard imports leave originals in place. If a file changes after the scan, check **History** and rescan once the file is stable. You can also rescan to retry failed jobs. Show filenames to search History by source or destination.
 
 ## Encoding profiles

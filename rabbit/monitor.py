@@ -184,22 +184,70 @@ def edit(
             raise ValueError("This job started or changed. Refresh the queue.")
 
 
-def remove_queued(database, key, added):
-    # A rescan can enqueue the same input with the same ID after this page was opened.
+def remove_queued(database, jobs):
     with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
-        if not db.execute(
+        removed = db.executemany(
             "DELETE FROM queue WHERE id=? AND added=? AND running=0 AND position>=0",
-            (key, added),
-        ).rowcount:
-            raise ValueError("This job started or left the queue. Refresh and try again.")
+            jobs,
+        ).rowcount
+        if removed != len(jobs):
+            raise ValueError("A selected job started or left the queue. Nothing was removed.")
 
 
-def claim(db, key, default=None, trace=None, *, expected_base=None):
+def move_queued(database, jobs, action, anchor=None):
+    """Move waiting jobs in queue order, even when selected across pages."""
+    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(
+            "SELECT id, added, position FROM queue WHERE running=0 AND position>=0 ORDER BY position"
+        ).fetchall()
+        # A rescan can reuse a job ID. The import time identifies this particular entry.
+        order = [(key, added) for key, added, _ in rows]
+        if not jobs.issubset(order) or (anchor and anchor not in order):
+            raise ValueError("A job started or left the queue. Nothing was moved.")
+        if action in ("up", "down"):
+            step = -1 if action == "up" else 1
+            indices = range(1, len(order)) if step == -1 else range(len(order) - 2, -1, -1)
+            for i in indices:
+                if order[i] in jobs and order[i + step] not in jobs:
+                    order[i], order[i + step] = order[i + step], order[i]
+        else:
+            moving = [item for item in order if item in jobs]
+            order = [item for item in order if item not in jobs]
+            if anchor:
+                index = order.index(anchor) + (action == "after")
+            else:
+                index = 0 if action == "top" else len(order)
+            order[index:index] = moving
+
+        # Reuse existing slots so a running or interrupted job retains its position.
+        db.executemany(
+            "UPDATE queue SET position=? WHERE id=?",
+            ((pos, new) for (old, _, pos), (new, _) in zip(rows, order) if old != new),
+        )
+        selected = [i for i, item in enumerate(order) if item in jobs]
+        return selected[-1] if action in ("bottom", "down") else selected[0]
+
+
+def next_ready(db):
+    return db.execute(
+        """SELECT id, name, default_destination, added, bytes, profile, output_base FROM queue
+           WHERE running=0 AND position>=0 AND ready_at<=? ORDER BY position LIMIT 1""",
+        (time.time(),),
+    ).fetchone()
+
+
+def claim(db, key, default=None, trace=None, *, expected_base=None, expected_added=None):
     with db:
         # Serialize pause requests with claims, even between two files in a batch.
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT paused FROM control").fetchone()[0]:
             return None
+        if expected_added is not None:
+            # The user may have reordered the queue while the worker checked the source.
+            first = next_ready(db)
+            if not first or first[0] != key or first[3] != expected_added:
+                return None
         claimed = db.execute(
             """UPDATE queue SET running=1
                WHERE id=? AND running=0 AND (? IS NULL OR output_base=?)

@@ -34,6 +34,14 @@
   <noscript>Enable JavaScript to use the dashboard.</noscript>
 </main>
 <p id="toast" role="status"></p>
+<div id="queue-menu" role="group" aria-label="Queue actions" hidden>
+  <small id="menu-count"></small>
+  <button data-move="top">Move to top</button>
+  <button data-move="up">Move up</button>
+  <button data-move="down">Move down</button>
+  <button data-move="bottom">Move to bottom</button>
+  <button data-move="remove">Remove from queue</button>
+</div>
 <dialog id="removal" aria-labelledby="remove-title" aria-describedby="remove-file remove-note">
   <h2 id="remove-title"></h2>
   <p id="remove-file"></p>

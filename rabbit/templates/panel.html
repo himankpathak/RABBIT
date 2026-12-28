@@ -227,8 +227,24 @@
   </div>
   {% endif %}
 {% endif %}
+{% set sortable = view == 'queue' and not masked %}
+{% if sortable and queue %}
+<div class="selection" data-active="{{ current.job_id if current else '' }}">
+  <label><input type="checkbox" id="select-page"> Select page</label>
+  <span id="selection-count" aria-live="polite"></span>
+  <button id="clear-selection" hidden>Clear</button>
+  <div id="selection-actions" hidden>
+    <button id="queue-actions" class="btn" data-size="sm" data-variant="outline" aria-controls="queue-menu">Move {{ icon('chev') }}</button>
+    <button id="remove-selected" class="btn" data-size="sm" data-variant="outline" aria-haspopup="dialog">{{ icon('trash') }} Remove</button>
+  </div>
+</div>
+{% endif %}
 {% for q in queue %}
-  <div class="row">
+  <div class="row" {% if sortable %}draggable="true" data-queued="{{ q.id }}" data-added="{{ q.added }}"{% endif %}>
+    {% if sortable %}
+    <input type="checkbox" id="select-{{ q.id }}" class="select-job" aria-label="Select {{ q.name|filename }}">
+    <button id="move-{{ q.id }}" class="grip" aria-label="Move or manage {{ q.name|filename }}" title="Drag to reorder or click for actions" aria-controls="queue-menu">{{ icon('grip') }}</button>
+    {% endif %}
     {% if view == 'queue' %}<span class="position">{{ pager.first + loop.index0 }}</span>{% else %}<span class="tile">{{ icon('file') }}</span>{% endif %}
     <div class="info">
       <strong class="title" title="{{ q.name|filename }}">{{ q.name|filename }}</strong>
@@ -241,7 +257,9 @@
     <div class="profile"><b>{{ (q.profile_override or q.profile)|profile_name }}</b>{{ q.bytes|size }}</div>
     {% if not masked %}
     <button class="btn" data-size="sm" data-variant="outline" data-edit="{{ q.id }}" data-profile="{{ q.profile_override }}" data-default="{{ q.profile|profile_name }}" aria-label="Edit job for {{ q.name|filename }}">{{ icon('edit') }}<span>Edit job</span></button>
+    {% if view == 'overview' %}
     <button class="btn" data-variant="ghost" data-size="icon-sm" data-remove="queue" data-key="{{ q.id }}" data-added="{{ q.added }}" aria-label="Remove {{ q.name|filename }} from queue" title="Remove from queue" aria-haspopup="dialog">{{ icon('trash') }}</button>
+    {% endif %}
     {% endif %}
   </div>
 {% endfor %}

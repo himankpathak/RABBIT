@@ -671,20 +671,67 @@ def import_folder():
         return {"error": "Check the library mount, folder permissions and worker status."}, 503
 
 
-@app.post("/remove")
-def remove():
+def queue_request():
     if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
         abort(403)
+    # Multi-page selections can exceed the 16 KiB settings upload limit.
+    request.max_content_length = 1024 * 1024
     data = request.get_json()
-    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
+    if not isinstance(data, dict):
         abort(400)
-    kind, key = data.get("kind"), data["id"]
+    return data
+
+
+def queue_ref(item):
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+        abort(400)
+    if type(item.get("added")) not in (int, float) or not 0 <= item["added"] < 1e12:
+        abort(400)
+    return item["id"], item["added"]
+
+
+def queue_selection(items):
+    if not isinstance(items, list) or not items:
+        abort(400)
+    jobs = {queue_ref(item) for item in items}
+    if len(jobs) != len(items):
+        abort(400)
+    return jobs
+
+
+@app.post("/queue/move")
+def move():
+    data = queue_request()
+    jobs = queue_selection(data.get("jobs"))
+    action = data.get("action")
+    anchor = None
+    if action in ("before", "after"):
+        anchor = queue_ref(data.get("anchor"))
+        if anchor in jobs:
+            abort(400)
+    elif action not in ("top", "bottom", "up", "down") or "anchor" in data:
+        abort(400)
+    try:
+        index = monitor.move_queued(DASH / "queue.sqlite3", jobs, action, anchor)
+    except ValueError as exc:
+        return str(exc), 409
+    except sqlite3.Error:
+        app.logger.exception("Cannot reorder the queue")
+        return "Cannot reach the worker queue.", 503
+    app.logger.info("Queue move %s for %d jobs", action, len(jobs))
+    return {"page": index // PAGE_SIZE + 1}
+
+
+@app.post("/remove")
+def remove():
+    data = queue_request()
+    kind, key = data.get("kind"), data.get("id")
     try:
         if kind == "queue":
-            if type(data.get("added")) not in (int, float) or not 0 <= data["added"] < 1e12:
-                abort(400)
-            monitor.remove_queued(DASH / "queue.sqlite3", key, data["added"])
-        elif kind in ("history", "all"):
+            jobs = queue_selection(data.get("jobs", [data]))
+            monitor.remove_queued(DASH / "queue.sqlite3", jobs)
+            key = len(jobs)
+        elif kind in ("history", "all") and isinstance(key, str) and key:
             paths = log_paths()
             remove_history(paths, kind, key)
         else:

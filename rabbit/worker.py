@@ -528,7 +528,8 @@ def scan(args, cfg, db, seen, queue=None):
     return int(bool(failed))
 
 
-def process_entries(args, cfg, db, seen, queue, entries, *, imported=False):
+def process_entries(args, cfg, db, seen, queue, entries, *, added=None):
+    imported = added is not None
     w = cfg["watch"]
     default_output, state = (Path(w[k]).resolve() for k in ("output_dir", "state_dir"))
     failed = count = 0
@@ -568,7 +569,9 @@ def process_entries(args, cfg, db, seen, queue, entries, *, imported=False):
         try:
             relative = default
             if queue is not None:
-                claimed = monitor.claim(queue, key, default, trace_id, expected_base=output_base)
+                claimed = monitor.claim(
+                    queue, key, default, trace_id, expected_base=output_base, expected_added=added
+                )
                 if claimed is None:
                     break
                 relative, override = claimed
@@ -751,11 +754,7 @@ def process_queue(args, cfg, db, queue):
     w = cfg["watch"]
     if queue.execute("SELECT paused FROM control").fetchone()[0]:
         return False
-    row = queue.execute(
-        """SELECT id, name, default_destination, added, bytes, profile, output_base FROM queue
-           WHERE running=0 AND ready_at<=? ORDER BY position LIMIT 1""",
-        (time.time(),),
-    ).fetchone()
+    row = monitor.next_ready(queue)
     if not row:
         return False
     key, name, default, added, size, queued_profile, output_base = row
@@ -829,7 +828,7 @@ def process_queue(args, cfg, db, queue):
     if output_base:
         job_config = dict(job_config, output_base=output_base, output_root=output)
     entry = (path, signature, key, dest, job_config, attempts, trace, True)
-    process_entries(args, cfg, db, {}, queue, [entry], imported=True)
+    process_entries(args, cfg, db, {}, queue, [entry], added=added)
     return True
 
 

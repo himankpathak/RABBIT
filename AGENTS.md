@@ -18,6 +18,7 @@ RABBIT runs a Python worker and a Flask dashboard in one container. The dashboar
 - Reuse the existing theme variables and SVG icons. Give icon buttons accessible names and keep keyboard focus visible.
 - Keep interactions in plain JavaScript in `rabbit/static/app.js`. Preserve selections, open logs, scroll position and unsaved input during automatic refreshes.
 - Try the affected workflow on narrow and wide screens, in both themes and with filenames hidden. Include empty queues and long filenames when relevant.
+- For every UI change, include a screenshot or GIF of the change in the pull request summary. Use demo data to keep private filenames and paths out of the capture.
 
 ## Protect the library
 

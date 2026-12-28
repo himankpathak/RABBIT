@@ -184,6 +184,88 @@ class LibraryTests(unittest.TestCase):
         monitor.release(self.queue, key, keep=False)
         check()
 
+    def waiting(self):
+        return [
+            {"id": key, "added": added}
+            for key, added in self.queue.execute(
+                "SELECT id, added FROM queue WHERE running=0 ORDER BY position"
+            )
+        ]
+
+    def move(self, action, jobs, **options):
+        return self.client.post(
+            "/queue/move", headers=self.headers, json=dict(action=action, jobs=jobs, **options)
+        )
+
+    def test_reorder_across_pages_survives_restart_and_controls_worker_order(self):
+        for name in ("Two", "Three", "Four", "Five"):
+            self.fixture(f"Shows/{name}.mp4")
+        self.add()
+        paths = {
+            key: self.root / name for key, name in self.queue.execute("SELECT id, name FROM queue")
+        }
+        a, b, c, d, e = self.waiting()
+        monitor.request_control(self.queue_path, "pause")
+        with patch.object(web, "PAGE_SIZE", 2):
+            self.assertEqual(self.move("bottom", [d, b]).json, {"page": 3})
+            self.assertEqual(self.waiting(), [a, c, e, b, d])
+            self.assertEqual(self.move("top", [d, b]).json, {"page": 1})
+            self.assertEqual(self.waiting(), [b, d, a, c, e])
+        self.move("down", [b, d, c])
+        self.assertEqual(self.waiting(), [a, b, d, e, c])
+        self.move("up", [d, e, c])
+        self.assertEqual(self.waiting(), [a, d, e, c, b])
+        self.move("after", [a, e], anchor=c)
+        self.assertEqual(self.waiting(), [d, c, a, e, b])
+        self.move("before", [b], anchor=a)
+        self.restart()
+        self.assertFalse(self.work())
+        monitor.request_control(self.queue_path, "resume")
+        with patch("rabbit.worker.process") as process:
+            for job in (d, c, b, a, e):
+                self.assertTrue(self.work())
+                self.assertEqual(process.call_args.args[0], paths[job["id"]])
+        self.assertFalse(self.work())
+
+    def test_move_racing_a_worker_claim_and_bulk_removal(self):
+        files = [self.file, self.fixture("Shows/B.mp4"), self.fixture("Shows/C.mp4")]
+        self.add()
+        a, b, c = self.waiting()
+        self.assertEqual(self.move("top", [b]).status_code, 200)
+        self.assertIsNone(monitor.claim(self.queue, a["id"], expected_added=a["added"]))
+        self.assertIsNotNone(monitor.claim(self.queue, b["id"], expected_added=b["added"]))
+        self.assertEqual(self.move("top", [b, c]).status_code, 409)
+        self.assertEqual(self.move("before", [c], anchor=b).status_code, 409)
+        self.assertEqual(self.waiting(), [a, c])
+        self.assertEqual(self.move("top", [c]).status_code, 200)
+
+        def remove(jobs):
+            return self.client.post(
+                "/remove", headers=self.headers, json={"kind": "queue", "jobs": jobs}
+            )
+
+        self.assertEqual(remove([a, b, c]).status_code, 409)
+        self.assertEqual(self.waiting(), [c, a])
+        self.assertEqual(remove([a, c]).status_code, 204)
+        self.assertEqual(monitor.control_state(self.queue), "running")
+        self.restart()
+        self.assertEqual(self.waiting(), [b])
+        self.assertTrue(all(path.exists() for path in files))
+
+    def test_invalid_queue_moves_leave_order_intact(self):
+        self.fixture("Shows/B.mp4")
+        self.add()
+        a, b = self.waiting()
+        data = {"jobs": [b], "action": "top"}
+        self.assertEqual(web.app.test_client().post("/queue/move", json=data).status_code, 401)
+        self.assertEqual(self.client.post("/queue/move", json=data).status_code, 403)
+        self.assertEqual(self.move("top", []).status_code, 400)
+        self.assertEqual(self.move("bottom", [a, a]).status_code, 400)
+        self.assertEqual(self.move("before", [a], anchor=a).status_code, 400)
+        self.assertEqual(self.move("after", [a]).status_code, 400)
+        self.assertEqual(self.move("top", [dict(b, added=0)]).status_code, 409)
+        self.assertEqual(self.waiting(), [a, b])
+
     def test_remove_waiting_job_survives_restart_and_allows_reimport(self):
         self.add()
         key, added = self.queue.execute("SELECT id, added FROM queue").fetchone()
