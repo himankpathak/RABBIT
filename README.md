@@ -36,9 +36,9 @@ Scan again when you add new videos. RABBIT skips files already queued or complet
 
 For H.264 and H.265 videos in standard dynamic range (SDR), RABBIT encodes short clips in AV1. It uses VMAF to score how closely the clips match the original.
 
-RABBIT starts at VMAF 97 and requires at least 20% savings on the whole file. If the estimate exceeds the [10 Mbps average video limit](docs/configuration.md#limit-average-video-bitrate), it tries VMAF 96, then 95. If none fits the bitrate limit, the job goes to Review.
+RABBIT tries VMAF 97, then 96, then 95. It uses the first result that saves at least 20% of the whole file and fits the [10 Mbps average video limit](docs/configuration.md#limit-average-video-bitrate).
 
-RABBIT encodes qualifying videos in 10-bit AV1. If the first search fails or the savings fall short, RABBIT copies the original streams into an MP4.
+RABBIT encodes matching videos in 10-bit AV1. If every result that meets the quality and savings requirements exceeds the bitrate limit, the job goes to Review. If no result meets those requirements, RABBIT copies the original streams into an MP4.
 
 RABBIT tests the MP4 for decoding errors and saves it in the folder you chose. It leaves the original in place and never overwrites an existing file. [Metadata cleanup](docs/configuration.md#metadata-cleanup) is optional and off by default.
 

@@ -41,7 +41,7 @@
 {% macro log(entries) %}
 <div class="journal">
 {% for r in entries %}
-  <details><summary><time datetime="{{ r.timestamp }}" title="{{ r.timestamp|localtime }}">{{ r.timestamp|localtime('%H:%M:%S') }}</time><span>{{ r|log_message|truncate(170) }}</span>{{ icon('chev') }}</summary>
+  <details><summary><time datetime="{{ r.timestamp }}" title="{{ r.timestamp|localtime }}">{{ r.timestamp|localtime('%H:%M:%S') }}</time><span>{{ r|log_message if r.event == "sample" else r|log_message|truncate(170) }}</span>{{ icon('chev') }}</summary>
     <pre>{{ r|tojson(indent=2) }}</pre>
   </details>
 {% else %}<p class="empty">No events recorded yet.</p>{% endfor %}
@@ -161,9 +161,15 @@
   <div class="stats">
     {{ live_sizes(current, true) }}
     {{ metric('VMAF target',search.target) }}
-    {{ metric('Last mean VMAF',search.mean|round(2) if search.mean is number else 'Pending') }}
+    <div>
+      <small>Last mean VMAF</small>
+      <strong>{{ search.mean|round(2) if search.mean is number else 'Pending' }}</strong>
+      {% if search.median is number %}<small>Median {{ search.median|round(2) }}</small>{% endif %}
+    </div>
   </div>
-  <p class="sub search-age">Last progress {{ search_age|duration }} ago{% if search.mean_crf is number %} · Last result from CRF {{ search.mean_crf }}{% endif %}</p>
+  <p class="sub search-age">Last progress {{ search_age|duration }} ago{% if search.mean_crf is number %} · Last result from CRF {{ search.mean_crf }}{% endif %}
+    {% if search.savings_percent is number %} · {{ search.savings_percent|abs|round(1) }}% {{ 'smaller' if search.savings_percent >= 0 else 'larger' }}{% endif %}
+  </p>
   {% else %}
   <div class="line">
     {% if percent != none %}<b>{{ percent }}%</b>{% if current.encode_fps and control != 'suspended' %}<span>· {{ current.encode_fps }} fps</span>{% endif %}{% endif %}

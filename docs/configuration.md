@@ -28,6 +28,8 @@ Recreate the container after changing environment variables or mounts. With Comp
 
 During a VMAF search, the bar counts samples scored for the current CRF. It starts over for each attempt. The last mean VMAF belongs to the most recently completed attempt. The search decides how many attempts to make as it runs.
 
+Expand **CRF tests** in the job timeline to see each trial's estimated video bitrate, whole-file savings and any limits it missed. The mean VMAF drives the search. The median uses the individual clip scores reported by ab-av1 and helps you spot outliers. If any scores are missing, RABBIT leaves the median unavailable. A full-length single sample has the same mean and median.
+
 Check **Last progress** on Overview or open **Logs** for individual sample scores. After 30 seconds of silence, RABBIT checks whether ab-av1 is still running and logs how long it has been since the last update. A slow sample can take several minutes. A running process alone cannot confirm that the search is advancing.
 
 ## Validation
@@ -128,8 +130,8 @@ Bit depth and scaling apply only to AV1 encodes. A stream copy keeps the origina
 
 1. RABBIT checks the video format. By default it tries AV1 for supported SDR H.264 and HEVC files. It picks the profile, preset, tune, bit depth and any scaling before sampling.
 2. [ab-av1](https://github.com/alexheretic/ab-av1/blob/v0.12.0/README.md#crf-search) searches for a CRF that meets the mean VMAF target and `max_encoded_percent` on the samples. The defaults are VMAF 97 and 100% of the input sample size. RABBIT requests 15-second samples about every 10 minutes, with at least four when the video is long enough.
-3. RABBIT adds the estimated size of copied tracks and container overhead to the video estimate. If the first search fails or predicted whole-file savings fall below `min_savings`, RABBIT uses Passthrough. It checks savings again after encoding.
-4. For eligible encodes, RABBIT applies the average bitrate limit or the optional savings rules below. It uses the selected CRF for the full encode.
+3. RABBIT includes copied tracks and container overhead when estimating whole-file savings. With the average bitrate limit enabled, it tries the next configured target if the search finds no match, saves too little or exceeds the video bitrate limit.
+4. RABBIT uses the first qualifying CRF for the full encode and checks savings again afterward. With the average bitrate limit disabled, only the optional savings rules below can lower the target.
 
 A higher CRF usually gives a smaller file and less detail. VMAF measures similarity on the sampled clips. A high mean can hide a poor result in one scene. When downscaling, RABBIT compares with a downscaled reference, so VMAF excludes detail lost during resizing.
 
@@ -152,11 +154,13 @@ RABBIT calculates video kbps as `predicted video bytes × 8 ÷ video seconds ÷ 
 
 An ≈ next to the input bitrate means the source did not report a usable rate. RABBIT estimated it from the file size after subtracting likely non-video bytes. Set `packet_scan = true` under `[media]` to count the video packets when the rate is missing. This can require another full read of the source.
 
-If VMAF 97 meets the savings requirement but exceeds 10 Mbps, RABBIT tries 96, then 95. It stops at the first estimate that meets both limits. This applies to all profiles and resolutions. Setting `quality = "degraded"` disables these retries.
+RABBIT starts at VMAF 97 and tries 96, then 95 if needed. Each search can reuse cached samples. The same targets apply to all profiles and resolutions. Setting `quality = "degraded"` disables these retries. Tool errors stop the search and follow the job failure policy.
 
 Use a descending list of scores below the baseline. Half points such as `96.5` work too. Use `[]` to keep the baseline. If you change only the baseline in your local settings, RABBIT skips any default retry score at or above it.
 
-If none fits, the job goes to **Review**. Before publishing the MP4, RABBIT checks the video stream bitrate reported by FFprobe. If that field is missing, it sums the primary video packet sizes and divides by the video duration. It ignores copied bitrate tags for this check. An unmeasurable or excessive average goes to **Review** without a second full encode. Check History for the estimate and measured average, and Logs for the search attempts. Passthrough preserves the source bitrate and can exceed the limit.
+If no target meets the quality, sample size and savings requirements, RABBIT uses **Passthrough**. If at least one result meets those requirements but all such results exceed the bitrate limit, the job goes to **Review**. Passthrough preserves the source bitrate and can exceed the limit.
+
+Before publishing an encode, RABBIT checks the video stream bitrate reported by FFprobe. If that field is missing, it sums the primary video packet sizes and divides by the video duration. It ignores copied bitrate tags for this check. An unmeasurable or excessive average goes to **Review** without a second full encode. Check History for the estimate and measured average, and Logs for the search attempts.
 
 The average limit lets individual scenes use more bits. Set `max_average_video_kbps = 0` to turn it off. The separate `max_video_kbps` passes [SVT's capped CRF option](https://github.com/AOMediaCodec/SVT-AV1/blob/main/Docs/Parameters.md) (`mbr`) to the sample and final encodes. It can reduce quality in demanding scenes and can overshoot. On its own it only triggers a warning if the final average exceeds the cap.
 

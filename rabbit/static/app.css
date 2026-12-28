@@ -319,5 +319,6 @@ button[data-remove]:hover{color:#b1392a;background:var(--soft)}
 .timeline summary,#technical-log>summary{display:flex;justify-content:space-between;font-weight:600;color:var(--dim)}
 .timeline summary{width:fit-content;gap:4px;font-size:12px;padding:5px 0 0}
 .timeline summary .icon{width:14px;height:14px}
-.timeline details p{font-size:12px;font-variant-numeric:tabular-nums}
+.timeline details p{font-size:12px;font-variant-numeric:tabular-nums;line-height:1.6}
+.timeline details p+p{margin-top:7px;padding-top:7px;border-top:1px solid var(--rule)}
 #technical-log>summary{font-size:13px}

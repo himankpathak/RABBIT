@@ -30,6 +30,49 @@ def size(n):
     return f"{n} B"
 
 
+def trial_text(row, chosen=None):
+    """Use numeric diagnostics only. Older jobs may only have the raw sample."""
+    sample = row.get("sample")
+    if not isinstance(sample, dict) or not isinstance(sample.get("crf"), (float, int)):
+        return None
+    crf = sample["crf"]
+    fields = [f"CRF {crf}"]
+    mean, target = sample.get("vmaf"), row.get("target_vmaf")
+    if isinstance(mean, (float, int)):
+        fields.append(f"Mean VMAF {mean:.2f}" if target else f"VMAF {mean:.2f}")
+    median = row.get("median_vmaf")
+    if median is not None:
+        fields.append(f"Median {median:.2f}")
+    elif "median_vmaf" in row:
+        fields.append("Median unavailable")
+    rate, limit = row.get("predicted_video_kbps"), row.get("max_average_video_kbps")
+    if rate is not None:
+        fields.append(f"≈ {rate:,.0f} kbps video")
+    if row.get("predicted_bytes") is not None:
+        fields.append(f"{size(row['predicted_bytes'])} estimated total")
+    elif isinstance(sample.get("predicted_encode_size"), (float, int)):
+        fields.append(f"{size(sample['predicted_encode_size'])} estimated video")
+    savings, minimum = row.get("savings_percent"), row.get("min_savings")
+    if savings is not None:
+        fields.append(f"{abs(savings):.1f}% {'smaller' if savings >= 0 else 'larger'}")
+    if sample.get("from_cache"):
+        fields.append("(cached)" if target else "cached")
+
+    missed = []
+    if target and mean is not None and mean < target:
+        missed.append(f"Below VMAF {target:g}")
+    percent, maximum = sample.get("predicted_encode_percent"), row.get("max_encoded_percent")
+    if maximum and percent is not None and percent > maximum:
+        missed.append(f"Sample {percent:.2f}% exceeds {maximum:g}%")
+    if minimum is not None and savings is not None and savings < minimum:
+        missed.append(f"Below {minimum:g}% savings")
+    if limit and rate is not None and rate > limit:
+        missed.append(f"Over {limit:,} kbps")
+    if not missed and target and isinstance(chosen, (int, float)):
+        fields.append("Chosen by ab-av1" if chosen == crf else f"ab-av1 chose CRF {chosen}")
+    return " · ".join(fields + missed)
+
+
 @contextmanager
 def job_context(**fields):
     token = _job.set(fields)

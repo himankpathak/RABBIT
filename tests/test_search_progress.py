@@ -9,14 +9,51 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from rabbit import media, monitor, policy, web
+from rabbit import history, media, monitor, policy, timeline, web
 from tests.login import sign_in
 
 
 class SearchProgressTests(unittest.TestCase):
+    def setUp(self):
+        self.limits = {"max_encoded_percent": 100, "min_savings": 10, "max_average_video_kbps": 4000}
+
+    def test_trial_diagnostics_follow_the_crf_across_pipes_and_masking(self):
+        progress = policy.SearchProgress(97, self.limits, policy.VideoBudget(10_000_000, 500_000, 16))
+        sample = {
+            "type": "sample-encode-done",
+            "crf": 18,
+            "vmaf": 96,
+            "predicted_encode_size": 9_600_000,
+            "predicted_encode_percent": 101,
+            "from_cache": True,
+            "path": "/private/movie.mp4",
+        }
+        with self.assertLogs("encoder") as logs:
+            # JSON can be read before the last clip score arrives on stderr.
+            progress("stdout", json.dumps(sample))
+            for index, score in enumerate((92, 97, 99), 1):
+                progress("stderr", f"[INFO] sample {index}/3 crf 18 VMAF {score} (cache)")
+            progress("stderr", "[INFO] sample 1/3 crf 24 VMAF 98")
+            progress("stdout", json.dumps(dict(sample, crf=24, vmaf=94)))
+            progress.finish()
+        first, second = [
+            dict(event="sample", **r.fields) for r in logs.records if r.event == "sample"
+        ]
+        self.assertEqual(first["median_vmaf"], 97)
+        self.assertEqual(first["predicted_video_kbps"], 4800)
+        self.assertEqual(first["savings_percent"], -1)
+        self.assertIsNone(second["median_vmaf"])
+        masked = web.masked_event(first, {})
+        self.assertNotIn("private", repr(masked))
+        text = timeline.log_message(masked)
+        self.assertEqual(text, history.trial_text(first))
+        for reason in ("Below VMAF 97", "101.00%", "Below 10% savings", "Over 4,000 kbps"):
+            self.assertIn(reason, text)
+
     def test_live_samples_and_waiting(self):
         with monitor.running({}, {}), patch("rabbit.policy.log_event") as event:
-            progress = policy.SearchProgress(97)
+            budget = policy.VideoBudget(10_000_000, 500_000, 20)
+            progress = policy.SearchProgress(97, self.limits, budget)
             progress("stderr", "[INFO ab_av1::command::sample_encode] encoding sample 1/4 crf 37.5")
             fields = monitor._active["search"]
             self.assertEqual((fields["attempt"], fields["sample"], fields["total"]), (1, 1, 4))
@@ -44,7 +81,7 @@ class SearchProgressTests(unittest.TestCase):
             self.assertEqual(progress.fields["video_bytes"], 3000000)
             self.assertNotIn("private", repr(event.call_args_list))
             self.assertNotIn("private", repr(monitor._active))
-            policy.SearchProgress(94)
+            policy.SearchProgress(94, self.limits, budget)
             self.assertNotIn("mean", monitor._active["search"])
 
     def test_progress_precedes_exit_and_large_stderr_cannot_block_json(self):

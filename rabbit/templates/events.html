@@ -8,7 +8,7 @@
       <strong>{{ step.title }}</strong>
       {% if step.parts %}<p>{{ step.parts|join(' · ') }}</p>{% endif %}
       {% if step.trials %}
-      <details>
+      <details id="trials-{{ job.trace_id if job else active_trace }}-{{ loop.index }}">
         <summary>{{ step.trials|length }} CRF {{ 'test' if step.trials|length == 1 else 'tests' }} {{ icon('chev') }}</summary>
         {% for trial in step.trials %}<p>{{ trial }}</p>{% endfor %}
       </details>

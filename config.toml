@@ -61,9 +61,10 @@ min_savings = 20            # Require this % savings on the whole file, both pre
 max_video_kbps = 0          # SVT capped CRF (mbr). Can overshoot. 0 disables encoder rate limiting.
 max_average_video_kbps = 10000 # Check predicted and final AV1 video averages. 0 disables the check.
 baseline_vmaf = 97          # Target this mean VMAF score on the first search.
-bitrate_vmaf_targets = [96, 95] # If over the average, try these lower targets in order.
+# With an average bitrate limit, retry in order if quality, size, savings or bitrate fails.
+bitrate_vmaf_targets = [96, 95] # Use [] to try only the baseline.
 profile = "live"            # Choose "live", "anime" or "grain" for files without a folder or CLI override.
-quality = "unknown"         # Only "clean" allows a lower target. "degraded" also turns off suggestions.
+quality = "unknown"         # "degraded" disables retries. "clean" also allows optional savings rules.
 
 # List pairs of [minimum predicted savings %, suggested VMAF], highest savings first.
 # The first matching pair applies, subject to the profile limits below.
@@ -89,7 +90,7 @@ min_blocks = 100             # Require this many usable blocks for a sample to c
 
 # Each codec row is [low kbps, high kbps, minimum VMAF below, between, above].
 # Both boundaries count as "between". Use the video bitrate alone, without audio.
-# These limits only apply to lower targets. An unknown bitrate keeps the baseline.
+# These limits only apply to savings suggestions when max_average_video_kbps is 0.
 # Each profile can also override the preset and tune from [encode].
 [profiles.live]
 auto_lower = false # Set true to test a lower target when quality = "clean". Otherwise only log suggestions.
@@ -97,12 +98,12 @@ h264 = [2000, 5000, 95, 95, 93] # H.264 can go below 95 only above 5000 kbps.
 hevc = [2000, 5000, 95, 95, 93] # H.265 uses its own limits.
 
 [profiles.anime]
-auto_lower = false # Keep the baseline for animation.
+auto_lower = false # Log savings suggestions without applying them.
 h264 = [2000, 5000, 95, 95, 95]
 hevc = [2000, 5000, 95, 95, 95]
 
 [profiles.grain]
-auto_lower = false # Keep the baseline for grainy footage.
+auto_lower = false # Log savings suggestions without applying them.
 preset = 2          # Override the preset in [encode] for grainy footage.
 tune = 6            # Use the SVT-AV1-HDR Film Grain tune.
 h264 = [2000, 5000, 95, 95, 95]

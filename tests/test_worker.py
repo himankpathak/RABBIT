@@ -101,7 +101,7 @@ class Decisions(unittest.TestCase):
         self.video["color_transfer"] = "smpte2084"
         with self.assertRaises(media.Review):
             policy.decide(None, self.info, self.cfg, None)
-        self.assertEqual(search.call_count, 1)
+        self.assertEqual([call.args[2] for call in search.call_args_list], [97, 96, 95])
 
     @patch("rabbit.media.probe")
     def test_downscale_validation(self, probe):
@@ -187,7 +187,7 @@ class Decisions(unittest.TestCase):
         self.e["profile"] = "grain"
         job = policy.tune_job(None, self.info, self.cfg, None, {})
         execute.return_value = subprocess.CompletedProcess([], 1, '{"type":"crf-search-error"}', "")
-        policy.search("movie", job["encode"], 97, "tmp")
+        policy.decide("movie", self.info, job, "tmp")
         cmd = execute.call_args.args[0]
         self.assertNotIn("--keyint", cmd)
         self.assertNotIn("--scd", cmd)
@@ -392,19 +392,50 @@ class Decisions(unittest.TestCase):
         self.assertEqual((crf, metrics["predicted_video_kbps"]), (25, 5000))
 
     @patch("rabbit.policy.search")
-    def test_average_checks_savings_before_relaxing_quality(self, search):
+    def test_retry_after_search_miss_and_insufficient_whole_file_savings(self, search):
         self.configure_average()
-        # 17.8 MB of video plus 2 MB of audio saves exactly 10% on 22 MB.
-        exact = self.prediction(97, 14240)
-        search.return_value = dict(exact, predicted_encode_size=17_800_001)
+        self.e.update(max_average_video_kbps=15000, downscale_4k_to_1080p=True)
+        # With 2 MB of audio, 17.8 MB of video saves exactly 10% on 22 MB.
+        exact = self.prediction(95, 14240)
+        too_large = dict(self.prediction(96, 14240), predicted_encode_size=17_800_001)
+        search.side_effect = [None, too_large, exact]
+        metrics = {}
+        crf, _, scale = policy.decide("in", self.info, self.cfg, "tmp", metrics)
+        self.assertEqual((crf, scale), (25, media.Scale(1920, 1080)))
+        self.assertEqual((metrics["target_vmaf"], metrics["predicted_bytes"]), (95, 19_800_000))
+
+        search.side_effect = [None, too_large, None]
         crf, reason, _ = policy.decide("in", self.info, self.cfg, "tmp")
         self.assertIsNone(crf)
         self.assertIn("whole-file savings", reason)
-        search.assert_called_once()
-        search.side_effect = [exact, None, self.prediction(95, 8000)]
-        self.assertEqual(policy.decide("in", self.info, self.cfg, "tmp")[0], 25)
-        search.side_effect = [None]
-        self.assertIsNone(policy.decide("in", self.info, self.cfg, "tmp")[0])
+
+    @patch("rabbit.policy.search")
+    def test_review_when_only_viable_target_is_over_budget(self, search):
+        self.configure_average()
+        search.side_effect = [None, self.prediction(96, 8100), self.prediction(95, 15000)]
+        metrics = {}
+        with self.assertRaisesRegex(media.Review, "8100"):
+            policy.decide("in", self.info, self.cfg, "tmp", metrics)
+        self.assertEqual((metrics["target_vmaf"], metrics["predicted_video_kbps"]), (96, 8100))
+
+    @patch("rabbit.media.execute")
+    def test_disabled_retries_and_tool_failure_never_relax_quality(self, execute):
+        self.configure_average()
+        for override in (
+            {"quality": "degraded"},
+            {"bitrate_vmaf_targets": []},
+            {"max_average_video_kbps": 0},
+        ):
+            with self.subTest(override=override), patch.dict(self.e, override):
+                execute.side_effect = [
+                    subprocess.CompletedProcess([], 1, '{"type":"crf-search-error"}', "")
+                ]
+                crf, reason, _ = policy.decide("in", self.info, self.cfg, "tmp")
+                self.assertIsNone(crf)
+                self.assertIn("no CRF", reason)
+        execute.side_effect = [subprocess.CompletedProcess([], 1, "", "encoder unavailable")]
+        with self.assertRaisesRegex(RuntimeError, "encoder unavailable"):
+            policy.decide("in", self.info, self.cfg, "tmp")
 
     @patch("rabbit.policy.search")
     def test_average_rejects_overshoot_bad_scores_and_unsafe_fallbacks(self, search):
@@ -1046,12 +1077,17 @@ class RealMedia(unittest.TestCase):
             self.assertNotIn("output_video_kbps", done[1])
             self.assertTrue(all(job["metadata_checked"] == tags for job in done))
             self.assertIsNone(done[1]["crf"])
-            self.assertTrue(
-                any(
-                    e["event"] == "sample" and e.get("trace_id") == done[0]["trace_id"]
-                    for e in logs
-                )
+            selected = next(
+                e
+                for e in logs
+                if e["event"] == "sample"
+                and e["trace_id"] == done[0]["trace_id"]
+                and e["crf"] == done[0]["crf"]
+                and e["target_vmaf"] == done[0]["target_vmaf"]
             )
+            self.assertTrue(selected["sample"]["from_cache"])
+            self.assertEqual(selected["median_vmaf"], selected["sample_vmaf"])  # One full clip.
+            self.assertEqual(selected["predicted_video_kbps"], done[0]["predicted_video_kbps"])
 
 
 if __name__ == "__main__":

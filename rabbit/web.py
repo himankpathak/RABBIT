@@ -442,6 +442,11 @@ def masked_event(row, job_ids):
         "crf",
         "sample_vmaf",
         "target_vmaf",
+        "predicted_bytes",
+        "median_vmaf",
+        "savings_percent",
+        "min_savings",
+        "max_encoded_percent",
         "sample_index",
         "sample_count",
         "quiet_seconds",
@@ -450,6 +455,15 @@ def masked_event(row, job_ids):
     ):
         if type(row.get(field)) in (int, float):
             safe[field] = row[field]
+    if row.get("event") == "sample" and isinstance(row.get("sample"), dict):
+        sample = row["sample"]
+        safe["sample"] = {
+            key: sample[key]
+            for key in ("crf", "vmaf", "predicted_encode_size", "predicted_encode_percent")
+            if type(sample.get(key)) in (int, float)
+        }
+        if sample.get("from_cache") is True:
+            safe["sample"]["from_cache"] = True
     title = row.get("event", "log").replace("_", " ").capitalize()
     parts = [title]
     trace = row.get("trace_id")

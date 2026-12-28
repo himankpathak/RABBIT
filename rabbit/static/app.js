@@ -107,14 +107,13 @@ async function load(page, job, refresh = false, pageNumber) {
     $('status').textContent = status.status
     $('status').className = status.online === '1' ? 'online' : 'online off'
     if (refresh) {
-      // Match visible events even when new entries arrive above an open log.
-      const expanded = new Set([...panel.querySelectorAll('details[open]')].map(row => row.textContent))
+      // Trial lists grow during a search. Match them by ID and individual events by content.
+      const detailKey = row => row.id || row.textContent
+      const expanded = new Set([...panel.querySelectorAll('details[open]')].map(detailKey))
       if (expanded.size) {
         for (const row of fragment.content.querySelectorAll('details')) {
-          if (expanded.has(row.textContent)) row.open = true
+          if (expanded.has(detailKey(row))) row.open = true
         }
-        const technical = fragment.content.querySelector('#technical-log')
-        if (technical && $('technical-log')?.open) technical.open = true
       }
       if (panel.firstElementChild?.isEqualNode(fragment.content.firstElementChild)) return
     }

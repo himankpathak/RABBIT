@@ -2,29 +2,16 @@
 
 import re
 
-from .history import duration, size
+from .history import duration, size, trial_text
 
 
 def profile_name(name):
     return {"live": "VQ", "grain": "Film grain", "anime": "Anime"}.get(name, name)
 
 
-def trial_text(sample):
-    if not isinstance(sample, dict) or not isinstance(sample.get("crf"), (float, int)):
-        return None
-    fields = [f"CRF {sample['crf']}"]
-    if isinstance(sample.get("vmaf"), (float, int)):
-        fields.append(f"VMAF {sample['vmaf']:.2f}")
-    if isinstance(sample.get("predicted_encode_size"), (float, int)):
-        fields.append(f"{size(sample['predicted_encode_size'])} estimated video")
-    if sample.get("from_cache"):
-        fields.append("cached")
-    return " · ".join(fields)
-
-
 def log_message(row):
     """Format the visible technical summary. Leave the expandable JSON untouched."""
-    if trial := trial_text(row.get("sample")):
+    if trial := trial_text(row):
         return trial
     text = row.get("message", "")
     text = re.sub(r"(?<![\w.])(\d{1,18}) bytes\b", lambda m: size(int(m[1])), text)
@@ -131,7 +118,8 @@ def build(rows, job, masked):
             if estimate := estimates.get(target):
                 describe_estimate(search, estimate, result)
         elif kind == "sample" and search is not None:
-            if trial := trial_text(row.get("sample")):
+            estimate = estimates.get(row.get("target_vmaf"), {})
+            if trial := trial_text(row, estimate.get("crf")):
                 search["trials"].append(trial)
         elif kind == "search_miss" and search is not None:
             search["parts"].append("No CRF met the quality and size limits")

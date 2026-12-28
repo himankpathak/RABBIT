@@ -26,6 +26,7 @@ RABBIT runs a Python worker and a Flask dashboard in one container. The dashboar
 - Measure average bitrate on the primary video stream and savings on the whole file. Label estimates clearly.
 - In privacy mode, hide identifying details in filenames, paths, events and errors. Keep real progress and metrics visible.
 - Keep private settings, credentials, logs and media out of Git. Get approval before adding media files or video generation code to the repository.
+- When settings or Compose change, update the examples and any existing private `.env` and `config.local.toml` reference copies. Preserve deployment values, validate the merged config, and flag anything you couldn't verify.
 
 ## Test user behavior
 

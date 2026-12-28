@@ -14,7 +14,7 @@
 # downscale_4k_to_1080p = true
 # min_savings = 25
 # max_average_video_kbps = 8000  # Check the AV1 video average without restricting peaks.
-# bitrate_vmaf_targets = [96.5, 96] # Try lower scores in order if over the average.
+# bitrate_vmaf_targets = [96.5, 96] # Retry if quality, size, savings or average bitrate fails.
 
 [dashboard]
 # page_size = 25

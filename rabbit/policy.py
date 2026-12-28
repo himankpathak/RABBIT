@@ -4,7 +4,9 @@ import json
 import logging
 import math
 import re
+import statistics
 import time
+from dataclasses import dataclass
 
 from . import grain, history, media, monitor
 from .history import event as log_event
@@ -13,16 +15,72 @@ from .history import stage
 log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class VideoBudget:
+    total: int
+    retained: float
+    seconds: float
+
+    def predict(self, video_bytes):
+        size = video_bytes + self.retained
+        return {
+            "predicted_bytes": round(size),
+            "predicted_video_kbps": media.video_kbps(video_bytes, self.seconds),
+            "savings_percent": (self.total - size) * 100 / self.total,
+        }
+
+
 class SearchProgress:
     """Sample counts are per CRF. The search chooses how many CRFs to try."""
 
-    def __init__(self, target):
+    def __init__(self, target, encode, budget):
+        self.budget = budget
+        self.limits = {
+            "target_vmaf": target,
+            "max_encoded_percent": encode["max_encoded_percent"],
+            "min_savings": encode["min_savings"],
+            "max_average_video_kbps": encode.get("max_average_video_kbps", 0),
+        }
+        self.pending = {}
+        self.counts = {}
+        self.scores = {}
         self.fields = {"target": target, "attempt": 1, "phase": "Preparing samples"}
         self.publish()
 
     def publish(self, **fields):
         self.fields.update(fields, updated=time.time(), paused_seconds=monitor.paused_seconds())
         monitor.update(search=self.fields.copy())
+
+    def report(self, crf, *, finished=False):
+        # The JSON result and individual scores arrive on separate pipes in either order.
+        if crf not in self.pending:
+            return
+        count = self.counts.get(crf)
+        scores = self.scores.get(crf, {})
+        sample = self.pending[crf]
+        median = None
+        if count == 1:
+            median = sample["vmaf"]
+        elif count and len(scores) == count:
+            median = statistics.median(scores.values())
+        elif not finished:
+            return
+        fields = {
+            **self.limits,
+            **self.budget.predict(sample["predicted_encode_size"]),
+            "crf": crf,
+            "sample_vmaf": sample["vmaf"],
+            "median_vmaf": median,
+            "sample": sample,
+        }
+        del self.pending[crf]
+        log_event("sample", "%s", history.trial_text(fields), **fields)
+        if self.fields.get("mean_crf") == crf:
+            self.publish(median=median, savings_percent=fields["savings_percent"])
+
+    def finish(self):
+        for crf in list(self.pending):
+            self.report(crf, finished=True)
 
     def __call__(self, stream, line):
         if stream is None:
@@ -41,22 +99,14 @@ class SearchProgress:
                 return  # parse_search checks the complete protocol after exit.
             if isinstance(result, dict) and result.get("type") == "sample-encode-done":
                 crf, mean = result.get("crf"), result.get("vmaf")
-                log_event(
-                    "sample",
-                    "CRF %s · mean VMAF %s%s",
-                    crf,
-                    mean,
-                    " (cached)" if result.get("from_cache") else "",
-                    sample=result,
-                    crf=crf,
-                    sample_vmaf=mean,
-                )
                 size = result.get("predicted_encode_size")
+                if not all(type(v) in (int, float) and math.isfinite(v) for v in (crf, mean, size)):
+                    return
+                self.pending[crf] = result
                 self.publish(
-                    mean=mean,
-                    mean_crf=crf,
-                    video_bytes=size if type(size) is int and size > 0 else None,
+                    mean=mean, mean_crf=crf, video_bytes=size, median=None, savings_percent=None
                 )
+                self.report(crf)
             return
 
         # Verbose output adds per-clip milestones. Only publish numeric fields,
@@ -71,6 +121,9 @@ class SearchProgress:
             return
         encoding, index, total, crf, score = match.groups()
         index, total, crf = int(index), int(total), float(crf)
+        self.counts[crf] = total
+        if score:
+            self.scores.setdefault(crf, {})[index] = float(score)
         if self.fields.get("crf", crf) != crf:
             self.fields["attempt"] += 1
         phase = "Encoding" if encoding else "Scored"
@@ -94,6 +147,7 @@ class SearchProgress:
             sample_count=total,
             sample_vmaf=float(score) if score else None,
         )
+        self.report(crf)
 
 
 def parse_search(result):
@@ -114,7 +168,7 @@ def parse_search(result):
     return final
 
 
-def search(path, e, target, temp, scale=None):
+def search(path, e, target, temp, scale=None, *, budget):
     cmd = [
         "ab-av1",
         "crf-search",
@@ -159,11 +213,19 @@ def search(path, e, target, temp, scale=None):
         target_vmaf=target,
         max_video_kbps=limit,
     )
-    result = media.execute(cmd, progress=SearchProgress(target))
+    progress = SearchProgress(target, e, budget)
+    result = media.execute(cmd, progress=progress)
+    progress.finish()
     try:
         match = parse_search(result)
         if not match or match["vmaf"] < target:
-            log_event("search_miss", "No CRF met the quality and size limits", target_vmaf=target)
+            log_event(
+                "search_miss",
+                "No CRF met VMAF %s within the %s%% sample size limit",
+                target,
+                e["max_encoded_percent"],
+                target_vmaf=target,
+            )
         return match
     except ValueError, KeyError, TypeError, RuntimeError:
         log_event(
@@ -192,25 +254,24 @@ def candidate(e, profile, v, kbps, savings):
     return min(base, max(floor, proposed))
 
 
-def estimate(result, retained, total, target, min_savings):
-    size = result["predicted_encode_size"] + retained
-    savings = (total - size) * 100 / total
+def estimate(result, prediction, target, min_savings):
+    savings = prediction["savings_percent"]
     seconds = result["predicted_encode_seconds"]
     log_event(
         "estimate",
-        "VMAF %s · mean %.2f · CRF %s · %s estimated · %.1f%% savings · %s",
+        "VMAF %s · mean %.2f · CRF %s · %s estimated · %.1f%% savings%s · %s",
         target,
         result["vmaf"],
         result["crf"],
-        history.size(size),
+        history.size(prediction["predicted_bytes"]),
         savings,
+        f" (below {min_savings:g}% minimum)" if savings < min_savings else "",
         history.duration(seconds),
         target_vmaf=target,
         sample_vmaf=result["vmaf"],
         crf=result["crf"],
-        predicted_bytes=round(size),
+        **prediction,
         min_savings=min_savings,
-        savings_percent=savings,
         predicted_encode_seconds=seconds,
     )
     return savings
@@ -326,78 +387,77 @@ def decide(path, info, config, temp, metrics=None):
         )
     log.info("Video kbps=%s estimated retained %s", kbps or "unknown", history.size(retained))
     base = e["baseline_vmaf"]
-    metrics["target_vmaf"] = base
     metrics["max_video_kbps"] = e.get("max_video_kbps", 0)
     average_limit = e.get("max_average_video_kbps", 0)
     metrics["max_average_video_kbps"] = average_limit
-    best = search(path, e, base, temp, scale)
-    if not best or best["vmaf"] < base:
-        return None, "no CRF met quality and size constraints", None
+    budget = VideoBudget(total, retained, metrics["video_seconds"])
 
-    def record_prediction(result, score):
+    def record_prediction(result, prediction, score):
         metrics.update(
             target_vmaf=score,
             sample_vmaf=result["vmaf"],
             search_crf=result["crf"],
-            predicted_bytes=round(result["predicted_encode_size"] + retained),
             predicted_video_bytes=result["predicted_encode_size"],
-            predicted_video_kbps=media.video_kbps(
-                result["predicted_encode_size"], metrics["video_seconds"]
-            ),
             predicted_encode_seconds=result["predicted_encode_seconds"],
+            **prediction,
         )
 
-    record_prediction(best, base)
-    savings = estimate(best, retained, total, base, e["min_savings"])
-    if savings < e["min_savings"]:
-        return None, "insufficient whole-file savings", None
-    if average_limit:
-        # A video budget replaces the discretionary savings-based second search.
-        # Only relax quality when the baseline is worthwhile but over budget.
-        targets = [] if e["quality"] == "degraded" else e.get("bitrate_vmaf_targets", [])
-        for target in (base, *targets):
-            if target != base:
-                result = search(path, e, target, temp, scale)
-                if not result or result["vmaf"] < target:
-                    continue
-                if estimate(result, retained, total, target, e["min_savings"]) < e["min_savings"]:
-                    continue
-                record_prediction(result, target)
-            rate = metrics["predicted_video_kbps"]
-            log_event(
-                "bitrate_budget",
-                "VMAF %s, CRF %s: estimated %.1f kbps video, limit %d kbps (%s)",
-                target,
-                metrics["search_crf"],
-                rate,
-                average_limit,
-                "fits" if rate <= average_limit else "over budget",
-                target_vmaf=target,
-                crf=metrics["search_crf"],
-                predicted_video_kbps=rate,
-                max_average_video_kbps=average_limit,
-            )
-            if rate <= average_limit:
-                return (
-                    metrics["search_crf"],
-                    f"VMAF {target} within {average_limit} kbps video budget",
-                    scale,
-                )
-        raise media.Review(
-            f"No eligible CRF met the {average_limit} kbps video average. "
-            f"Last qualifying estimate was {rate:.1f} kbps at VMAF {metrics['target_vmaf']}."
+    targets = []
+    if average_limit and e["quality"] != "degraded":
+        targets = e.get("bitrate_vmaf_targets", [])
+    reason = "no CRF met quality and size constraints"
+    over_budget = None
+    for target in (base, *targets):
+        if over_budget is None:
+            metrics["target_vmaf"] = target
+        best = search(path, e, target, temp, scale, budget=budget)
+        if not best or best["vmaf"] < target:
+            continue
+        prediction = budget.predict(best["predicted_encode_size"])
+        savings = estimate(best, prediction, target, e["min_savings"])
+        if savings < e["min_savings"]:
+            reason = "insufficient whole-file savings"
+            continue
+        record_prediction(best, prediction, target)
+        if not average_limit:
+            break
+        rate = prediction["predicted_video_kbps"]
+        log_event(
+            "bitrate_budget",
+            "VMAF %s, CRF %s: estimated %.1f kbps video, limit %d kbps (%s)",
+            target,
+            best["crf"],
+            rate,
+            average_limit,
+            "fits" if rate <= average_limit else "over budget",
+            target_vmaf=target,
+            crf=best["crf"],
+            predicted_video_kbps=rate,
+            max_average_video_kbps=average_limit,
         )
+        if rate <= average_limit:
+            return best["crf"], f"VMAF {target} within {average_limit} kbps video budget", scale
+        over_budget = rate
+    else:
+        if over_budget is not None:
+            raise media.Review(
+                f"No eligible CRF met the {average_limit} kbps video average. "
+                f"Last qualifying estimate was {over_budget:.1f} kbps at VMAF {metrics['target_vmaf']}."
+            )
+        return None, reason, None
+
     profile = config["profiles"][e["profile"]]
     target = candidate(e, profile, v, kbps, savings)
     if target < base:
         auto = profile["auto_lower"] and e["quality"] == "clean"
         log.info("Lower candidate %s, automatic selection=%s", target, auto)
         if auto:
-            other = search(path, e, target, temp, scale)
+            other = search(path, e, target, temp, scale, budget=budget)
             if other and other["vmaf"] >= target:
-                gain = estimate(other, retained, total, target, e["min_savings"]) - savings
+                prediction = budget.predict(other["predicted_encode_size"])
+                gain = estimate(other, prediction, target, e["min_savings"]) - savings
                 if gain >= e["min_extra_savings"]:
-                    record_prediction(other, target)
+                    record_prediction(other, prediction, target)
                     return other["crf"], f"VMAF {target}, additional {gain:.2f}% savings", scale
             log.info("Lower target infeasible or too little gain")
     return best["crf"], f"baseline VMAF {base}", scale
