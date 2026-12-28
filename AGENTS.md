@@ -40,3 +40,5 @@ Keep tests in `tests/`. For a bug, reproduce the failure in a test before fixing
 Run `uv run --locked -m unittest discover` for code changes. For media changes, use `MEDIA_TESTS=1 uv run --locked -m unittest discover` with the tools in the Dockerfile. Report any skipped tests and why you skipped them.
 
 Review the diff and keep related changes together. Get explicit permission before committing, pushing, rewriting history or publishing a release.
+
+Use Conventional Commits with an optional scope, for example `fix(search): retry lower VMAF targets` or `docs: explain bitrate limits`.
