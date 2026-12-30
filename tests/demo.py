@@ -217,6 +217,16 @@ def dataset():
                 record(common, at, "decision", reason, action="copy", reason=reason)
             at += timedelta(seconds=length)
             stage_name = "Passthrough" if stage == "copy" else stage
+            benchmark = {}
+            usage = {"encode": (6.4, 2340), "copy": (0.7, 48), "validation": (3.2, 310)}
+            if stage in usage:
+                cores, ram = usage[stage]
+                benchmark = dict(
+                    user_seconds=length * (cores - 0.1),
+                    system_seconds=length * 0.1,
+                    wall_seconds=length,
+                    peak_rss_bytes=ram * 1_000_000,
+                )
             record(
                 common,
                 at,
@@ -224,6 +234,7 @@ def dataset():
                 f"{source} · {stage_name} · {web.duration(length)}",
                 stage=stage,
                 seconds=length,
+                **benchmark,
             )
         if output:
             if encoded:

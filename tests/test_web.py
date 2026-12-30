@@ -485,6 +485,12 @@ class DashboardTests(unittest.TestCase):
                     predicted_bytes=1_500_000_000,
                 ),
                 dict(common, event="command", message="Starting ffmpeg"),
+                dict(
+                    common, event="command_exit", stage="encode", seconds=10,
+                    user_seconds=60, system_seconds=4, wall_seconds=20,
+                    peak_rss_bytes=2_100_000_000, stderr="private diagnostics",
+                ),
+                dict(common, event="command_exit", stage="validation", seconds=2, tool="ffprobe"),
                 dict(common, event="done", action="encode", crf=21.5, output_bytes=1_400_000_000),
             ]
         )
@@ -496,6 +502,9 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("2 CRF tests", main)
             self.assertIn("1.50 GB estimated", main)
             self.assertIn("CRF 21.5", main)
+            self.assertEqual(main.count("Avg CPU 3.20 cores"), 1)
+            self.assertIn("Peak RAM 2.10 GB", main)
+            self.assertIn("peak_rss_bytes", technical)
             self.assertNotIn("Starting ffmpeg", main)
             if "live=1" in query:
                 self.assertIn("Starting ffmpeg", technical)

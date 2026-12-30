@@ -44,6 +44,10 @@ Before saving an MP4, RABBIT checks the duration, chapters, tracks, codecs, vide
 
 Select a job in **History** to see which profile and CRF RABBIT chose and how the estimate compared with the final file. Expand a VMAF target’s **CRF tests** for sample scores or **Technical log** for commands and errors.
 
+**Tool time by stage** shows FFmpeg’s average CPU use and peak RAM after an encode, passthrough or decode check. An average of 3.5 cores means FFmpeg used 3.5 seconds of CPU time per second. Pauses count toward elapsed time and lower the average. Peak RAM covers only that FFmpeg process.
+
+Expand the FFmpeg entry in **Technical log** for the [benchmark](https://ffmpeg.org/ffmpeg.html#Advanced-options) values, including user time, system time and elapsed time. Older jobs and ab-av1 searches have no benchmark.
+
 Set `retention_days` under `[watch]` to change the 90-day default. Older files can still use `log_retention_days`.
 
 RABBIT keeps daily logs for that many days, including today in UTC. The worker checks the ab-av1 sample caches at startup and daily between jobs. Each cache holds scores, sizes and timings for one encoder build.

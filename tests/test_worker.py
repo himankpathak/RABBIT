@@ -1019,6 +1019,18 @@ class RealMedia(unittest.TestCase):
                 watch / "copy.mkv",
             )
             self.assertIn("stream copy", batch())
+            benchmarks = [
+                row for row in read_logs(base / "state/logs")
+                if row["event"] == "command_exit" and "wall_seconds" in row
+            ]
+            self.assertEqual(
+                [row["stage"] for row in benchmarks], ["encode", "validation", "copy", "validation"]
+            )
+            for row in benchmarks:
+                self.assertGreaterEqual(row["user_seconds"] + row["system_seconds"], 0)
+                self.assertGreaterEqual(row["wall_seconds"], 0)
+                if sys.platform == "linux":
+                    self.assertGreater(row["peak_rss_bytes"], 0)
             copied = media.probe(output / "copy.mp4", {"probe_timeout": 10})
             self.assertNotIn("description", copied["format"]["tags"])
             chapters = base / "chapters.txt"

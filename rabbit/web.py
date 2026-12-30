@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import Flask, abort, g, redirect, render_template, request, session, url_for
 
 from . import library, media, monitor, settings, timeline
-from .history import duration, size
+from .history import benchmark_summary, duration, size
 
 app = Flask(__name__)
 # RABBIT runs a single web worker. Restarting it expires all sign-ins.
@@ -448,6 +448,10 @@ def masked_event(row, job_ids):
     safe = {k: row[k] for k in ("timestamp", "level", "event", "stage") if k in row}
     for field in (
         "seconds",
+        "user_seconds",
+        "system_seconds",
+        "wall_seconds",
+        "peak_rss_bytes",
         "elapsed_seconds",
         "input_bytes",
         "output_bytes",
@@ -497,6 +501,8 @@ def masked_event(row, job_ids):
         parts.append(f"VMAF {safe['sample_vmaf']:.2f}")
     if "quiet_seconds" in safe:
         parts.append(f"No update for {duration(safe['quiet_seconds'])}")
+    if summary := benchmark_summary(safe):
+        parts.append(summary)
     safe["message"] = " · ".join(parts)
     return safe
 
@@ -571,10 +577,13 @@ def panel():
             job = history_bitrates(job)
         steps = timeline.build(rows, job or current, masked)
     stages = {}
+    benchmarks = {}
     for row in rows:
         if row.get("event") == "command_exit" and row.get("stage"):
             key = "passthrough" if row["stage"] == "copy" else row["stage"]
             stages[key] = stages.get(key, 0) + row.get("seconds", 0)
+            if summary := benchmark_summary(row):
+                benchmarks[key] = summary
     truncated = len(rows) > 200
     rows = rows[-200:]
     if masked:
@@ -640,6 +649,7 @@ def panel():
         truncated=truncated,
         steps=steps,
         stages=stages,
+        benchmarks=benchmarks,
         percent=percent,
         eta=eta,
         elapsed=elapsed,

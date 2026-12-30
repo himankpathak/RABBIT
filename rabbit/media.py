@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -14,13 +15,37 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from . import monitor
-from .history import event
+from .history import command_message, event
 
 log = logging.getLogger(__name__)
+
+# FFmpeg writes -benchmark at info level. Keep progress on stdout and diagnostics on stderr.
+FFMPEG_PROGRESS = (
+    "ffmpeg", "-nostdin", "-hide_banner", "-v", "level+info", "-benchmark",
+    "-xerror", "-nostats", "-progress", "pipe:1",
+)
 
 
 class Review(Exception):
     """Manual input required. Never silently drop tracks."""
+
+
+def ffmpeg_benchmark(stderr):
+    fields = {}
+    times = re.search(
+        r"^\[info\] bench: utime=(\d+\.\d+)s stime=(\d+\.\d+)s rtime=(\d+\.\d+)s$",
+        stderr, re.MULTILINE,
+    )
+    if times:
+        fields.update(
+            user_seconds=float(times[1]),
+            system_seconds=float(times[2]),
+            wall_seconds=float(times[3]),
+        )
+    peak = re.search(r"^\[info\] bench: maxrss=(\d+)(?:KiB|kB)$", stderr, re.MULTILINE)
+    if peak and (kib := int(peak[1])):
+        fields["peak_rss_bytes"] = kib * 1024
+    return fields
 
 
 def run_mux(args):
@@ -48,7 +73,12 @@ def run_mux(args):
                 values.clear()
         code = proc.wait()
         errors.seek(0)
-        return subprocess.CompletedProcess(args, code, "", errors.read().decode(errors="replace"))
+        # Exclude input metadata from diagnostics and encoder option error checks.
+        stderr = b"".join(
+            line for line in errors
+            if not line.startswith(b"[info] ") or line.startswith(b"[info] bench:")
+        )
+        return subprocess.CompletedProcess(args, code, "", stderr.decode(errors="replace"))
 
 
 @contextmanager
@@ -146,20 +176,22 @@ def stream_command(args, progress, timeout=None):
 def execute(args, timeout=None, *, progress=None):
     started = monitor.active_clock()
     event("command", "Starting %s", args[0], command=args, timeout_seconds=timeout)
+    benchmark = {}
     if "-progress" in args:
         result = run_mux(args)
+        if not result.returncode:
+            benchmark = ffmpeg_benchmark(result.stderr)
     else:
         result = stream_command(args, progress, timeout)
     monitor.check_interrupted()
     event(
         "command_exit",
-        "%s exited with code %s",
-        args[0],
-        result.returncode,
+        command_message(args[0], result.returncode, benchmark),
         tool=args[0],
         exit_code=result.returncode,
         seconds=round(monitor.active_clock() - started, 3),
         stderr=result.stderr if result.returncode or log.isEnabledFor(logging.DEBUG) else None,
+        **benchmark,
     )
     return result
 
@@ -411,14 +443,7 @@ def svt_params(encode):
 def mux(src, dst, info, config, crf, *, scale=None):
     e, m = config["encode"], config["media"]
     args = [
-        "ffmpeg",
-        "-nostdin",
-        "-v",
-        "error",
-        "-xerror",
-        "-nostats",
-        "-progress",
-        "pipe:1",
+        *FFMPEG_PROGRESS,
         "-n",
         "-i",
         src,
@@ -511,14 +536,7 @@ def validate(path, original, cfg, encoded, *, expected_pixel_format=None, scale=
     if cfg["verify_decode"]:
         monitor.update(checking_decode=True, out_seconds=0, speed=None, encode_fps=None)
         run(
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-nostats",
-            "-progress",
-            "pipe:1",
+            *FFMPEG_PROGRESS,
             "-i",
             path,
             "-map",

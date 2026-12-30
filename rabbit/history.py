@@ -30,6 +30,17 @@ def size(n):
     return f"{n} B"
 
 
+def benchmark_summary(row):
+    parts = []
+    wall = row.get("wall_seconds")
+    if wall and "user_seconds" in row and "system_seconds" in row:
+        cores = (row["user_seconds"] + row["system_seconds"]) / wall
+        parts.append(f"Avg CPU {cores:.2f} cores")
+    if row.get("peak_rss_bytes"):
+        parts.append(f"Peak RAM {size(row['peak_rss_bytes'])}")
+    return " · ".join(parts)
+
+
 def trial_text(row, chosen=None):
     """Use numeric diagnostics only. Older jobs may only have the raw sample."""
     sample = row.get("sample")
@@ -92,6 +103,15 @@ def stage(name):
     job = _job.get()
     if job is not None:
         job["stage"] = name
+
+
+def command_message(tool, code, benchmark):
+    summary = benchmark_summary(benchmark)
+    if not summary:
+        return f"{tool} exited with code {code}"
+    name = (_job.get() or {}).get("stage", "run")
+    label = "passthrough" if name == "copy" else name
+    return f"FFmpeg {label} finished · {summary}"
 
 
 def event(name, message, *args, level=logging.INFO, exc_info=False, **fields):
@@ -164,6 +184,7 @@ def configure(watch, state, dry_run):
     if console.level > logging.DEBUG:
         console.addFilter(
             lambda record: getattr(record, "event", "") not in {"command", "command_exit"}
+            or "wall_seconds" in record.fields
         )
     console.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.basicConfig(

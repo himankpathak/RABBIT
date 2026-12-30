@@ -185,9 +185,13 @@ aside .heading{margin:0 6px 14px}
 h3{font-weight:650;font-size:13px}
 .segments,.legend{display:flex;gap:3px}
 .segments{height:9px;margin:10px 0}
-.segments i,.legend span:before{background:var(--tone,var(--dim));border-radius:2px;min-width:4px}
+.segments i,.legend [data-stage]:before{background:var(--tone,var(--dim));border-radius:2px;min-width:4px}
 .legend{flex-wrap:wrap;gap:8px 14px;font-size:12px;color:var(--dim)}
-.legend span:before{display:inline-block;content:"";width:8px;height:8px;margin-right:6px}
+.legend [data-stage]:before{display:inline-block;content:"";width:8px;height:8px;margin-right:6px}
+.legend.measured{flex-direction:column;gap:5px;font-variant-numeric:tabular-nums}
+.legend.measured div{display:flex;flex-wrap:wrap;gap:2px 12px}
+.legend.measured [data-stage]{min-width:145px}
+.legend .benchmark{color:var(--ink)}
 .journal{font-size:13px;overflow-wrap:anywhere}
 details{border-top:1px solid var(--rule)}
 summary{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;list-style:none;cursor:pointer;padding:11px 0}

@@ -26,7 +26,14 @@
   {% if stages %}
   <h3>Tool time by stage</h3>
   <div class="segments">{% for name,t in stages.items() %}<i data-stage="{{ name }}" style="flex:{{ t }}"></i>{% endfor %}</div>
-  <div class="legend">{% for name,t in stages.items() %}<span data-stage="{{ name }}">{{ name|replace('_',' ')|capitalize }} <b>{{ t|duration if t>=1 else '<1s' }}</b></span>{% endfor %}</div>
+  <div class="legend{% if benchmarks %} measured{% endif %}">
+    {% for name,t in stages.items() %}
+    <div>
+      <span data-stage="{{ name }}">{{ name|replace('_',' ')|capitalize }} <b>{{ t|duration if t>=1 else '<1s' }}</b></span>
+      {% if name in benchmarks %}<span class="benchmark">{{ benchmarks[name] }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
   {% endif %}
 {% elif inspecting_live %}
   <div data-stage="{{ stage }}">
