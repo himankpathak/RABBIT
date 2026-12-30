@@ -669,11 +669,7 @@ def queue_control():
 
 @app.post("/library")
 def import_folder():
-    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
-        abort(403)
-    data = request.get_json()
-    if not isinstance(data, dict):
-        abort(400)
+    data = queue_request()
     if "RABBIT_DEMO_DIR" in os.environ and (
         data.get("action") != "browse_output" or STATE != Path(os.environ["RABBIT_DEMO_DIR"])
     ):
@@ -693,7 +689,7 @@ def import_folder():
 def queue_request():
     if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
         abort(403)
-    # Multi-page selections can exceed the 16 KiB settings upload limit.
+    # File and queue selections can exceed the 16 KiB settings upload limit.
     request.max_content_length = 1024 * 1024
     data = request.get_json()
     if not isinstance(data, dict):

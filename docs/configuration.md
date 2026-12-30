@@ -60,13 +60,14 @@ remove_tags = ["title", "comment", "comments", "description"]
 
 RABBIT clears these tags on the output file, its streams and its chapters. Removing `title` also clears chapter names. Set `remove_tags = []` to turn cleanup off.
 
-## Import a folder
+## Import videos
 
 Set `INPUT_PATH` to the host folder that contains your media. The dashboard shows it as `/library`. If the host folder is `/srv/media`, choose `/library/Series` to scan `/srv/media/Series`. You must select a subfolder. RABBIT never queues the whole library from the dashboard.
 
-1. Show filenames with the eye icon. Choose **Add folder** on Overview or Queue.
-2. Use **Browse** or type a full path for each folder. The input picker lists subfolders and supported videos in the current folder. The output defaults to `/library/output`. Choose any writable folder under `/library`, or check **Save in an output folder inside the input folder** to use `/library/Series/output`. RABBIT creates missing destination folders when the job starts.
-3. Turn on **Include subfolders** to scan all levels. **Keep subfolders** preserves the layout below the selected folder. **Flat** puts every file directly in the destination.
+1. Show filenames with the eye icon. Choose **Add videos** on Overview or Queue.
+2. Click **Browse** next to the input path. Check one or more videos in the same folder and confirm the count, or choose **Use entire folder**. Typing a folder path also selects the whole folder.
+3. Choose a writable output folder or keep `/library/output`. Check **Save to an “output” subfolder** to save under the input folder, for example `/library/Series/output`. RABBIT creates missing destination folders when the job starts.
+   For whole folders, **Include subfolders** scans all levels. **Keep subfolders** preserves the layout below the selected folder. **Flat** puts every file directly in the destination.
 4. Choose **Preview scan**. RABBIT warns about existing output files and skips them. Confirm the scan to queue the remaining videos. They can start immediately, so finish copying files before you add them.
 
 For example, scanning `/library/Series` finds `Show/Season 1/One.mkv`.

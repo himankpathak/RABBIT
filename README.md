@@ -26,8 +26,8 @@ RABBIT saves videos in `/library/output` by default. To keep the library read-on
 
 Open [localhost:8600](http://127.0.0.1:8600) and sign in with your password. The username defaults to `admin`. Set `WEB_USERNAME` to change it.
 
-1. Click the eye icon to show filenames, then choose **Add folder** in Overview or Queue.
-2. Select a folder under `/library`. Choose where to save the files and whether to keep the subfolders.
+1. Click the eye icon to show filenames, then choose **Add videos** in Overview or Queue.
+2. Browse to a folder under `/library`. Check individual videos or choose **Use entire folder**, then choose where to save them.
 3. Select **Preview scan**, check the output paths, then queue the files.
 
 Scan again when you add new videos. RABBIT skips files already queued or completed.

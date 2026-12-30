@@ -73,11 +73,11 @@
   </form>
 </dialog>
 <dialog id="importer" aria-labelledby="import-title">
-  <div class="heading"><h2 id="import-title">Add folder</h2><button id="import-close" class="close-dialog" aria-label="Close add folder">×</button></div>
+  <div class="heading"><h2 id="import-title">Add videos</h2><button id="import-close" class="close-dialog" aria-label="Close add videos">×</button></div>
   <form id="import-options" autocomplete="off">
     {% for kind in ['input', 'output'] %}
     {% if kind == 'output' %}
-    <label class="include"><input id="beside" type="checkbox"> Save in an output folder inside the input folder</label>
+    <label class="include"><input id="beside" type="checkbox"> Save to an “output” subfolder</label>
     <p class="hint" id="beside-path" hidden></p>
     {% endif %}
     <div id="{{ kind }}-field">
@@ -87,13 +87,16 @@
           {% if kind == 'input' %}placeholder="Choose a folder in /library" maxlength="4096"
           {% else %}value="{{ default_output }}" maxlength="1808"{% endif %}>
         <button type="button" class="btn" data-variant="outline" data-browse="{{ kind }}"
-          aria-label="Browse {{ kind }} folders" aria-haspopup="dialog" aria-controls="folder-picker">Browse…</button>
+          aria-label="Browse {{ kind }} folders{% if kind == 'input' %} and files{% endif %}" aria-haspopup="dialog" aria-controls="folder-picker">Browse…</button>
       </div>
+      {% if kind == 'input' %}
+      <details id="selected-files" hidden><summary></summary><ul></ul></details>
+      {% endif %}
     </div>
     {% endfor %}
-    <label class="include"><input id="recursive" type="checkbox" checked> Include subfolders</label>
+    <label class="include" id="recursive-field"><input id="recursive" type="checkbox" checked> Include subfolders</label>
     <div class="import-grid">
-      <div><label for="layout">Output layout</label>
+      <div id="layout-field"><label for="layout">Output layout</label>
         <select class="select" id="layout">
           <option value="mirror">Keep subfolders</option>
           <option value="flat">Flat</option>
@@ -127,7 +130,10 @@
   <div id="crumbs" class="crumbs" aria-label="Current folder"></div>
   <div id="folders" class="list folders"></div>
   <p id="folder-info" class="hint" role="status"></p>
-  <div class="tools"><button id="use-folder" class="btn">Use this folder</button></div>
+  <div class="tools">
+    <button id="use-folder" class="btn">Use this folder</button>
+    <button id="use-files" class="btn" hidden disabled>Use selected files</button>
+  </div>
 </dialog>
 <dialog id="editor" aria-labelledby="edit-title">
   <form autocomplete="off">

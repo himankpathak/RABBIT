@@ -315,7 +315,7 @@ pre{font:12px/1.5 var(--mono);padding:12px;background:var(--soft);border-radius:
 .folders button+button{border-top:1px solid var(--rule)}
 .folders button:after{content:"›";color:var(--dim)}
 #importer .include{display:flex;align-items:center;gap:8px}
-#importer input[type=checkbox]{accent-color:var(--mark)}
+#importer input[type=checkbox],.picker-videos input{accent-color:var(--mark)}
 .import-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 #importer select,.folder-path input{width:100%;min-width:0}
 #import-summary{background:var(--soft);padding:10px 12px;border-radius:8px;font-size:12px}
@@ -347,10 +347,21 @@ button[data-remove]:hover{color:#b1392a;background:var(--soft)}
 #remove-confirm:hover{background:#962d20}
 #remove-file{font-weight:600}
 
-.picker-videos{padding:10px 12px;color:var(--dim);font-size:13px;overflow-wrap:anywhere}
+#folder-picker .tools{flex-wrap:wrap}
+#folder-picker .btn:disabled{opacity:.5;cursor:not-allowed}
+.picker-videos{overflow-wrap:anywhere}
 .folders button+.picker-videos{border-top:1px solid var(--rule)}
-.picker-videos strong{display:block;margin-bottom:4px;font-size:12px}
-.picker-videos div{padding:4px 0}
+.picker-videos strong{display:block;padding:8px 12px;font-size:12px;color:var(--dim)}
+.picker-videos label{display:flex;align-items:center;gap:10px;padding:10px 12px;margin:0;cursor:pointer;font-weight:500}
+.picker-videos input{flex:none;width:16px;height:16px}
+.picker-videos label:hover{background:var(--soft)}
+.picker-videos label:has(:checked){background:color-mix(in srgb,var(--mark) 9%,var(--paper))}
+#selected-files{border:0;font-size:13px}
+#selected-files summary{display:flex;gap:5px;padding:8px 0 0;font-weight:600}
+#selected-files summary:before{content:"›"}
+#selected-files[open] summary:before{transform:rotate(90deg)}
+#selected-files ul{margin:6px 0;max-height:16vh;overflow:auto;overflow-wrap:anywhere;color:var(--dim)}
+@media(max-width:400px){#folder-picker .btn{flex:1 0 100%}}
 #import-summary .collision{border-left:3px solid var(--mark);padding:4px 9px;margin:8px 0;font-weight:600}
 .collision div{font:12px/1.6 var(--mono);margin-top:3px}
 

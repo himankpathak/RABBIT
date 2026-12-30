@@ -88,7 +88,7 @@
   <div>
     {% if empty_queue %}
       <strong>{{ 'Queue paused' if control == 'paused' else 'Queue empty' }}</strong>
-      {% if masked %}<small>Show filenames to add a folder.</small>{% endif %}
+      {% if masked %}<small>Show filenames to add videos.</small>{% endif %}
     {% elif control == 'paused' %}
       <strong>Queue paused</strong>
     {% elif control == 'draining' %}
@@ -123,7 +123,7 @@
       {% endif %}
     {% endif %}
     {% if not masked and not demo %}
-    <button class="btn" data-size="sm" id="add-folder" aria-haspopup="dialog" aria-controls="importer">+ Add folder</button>
+    <button class="btn" data-size="sm" id="add-folder" aria-haspopup="dialog" aria-controls="importer">+ Add videos</button>
     {% endif %}
   </div>
 </div>
@@ -208,7 +208,7 @@
   <h1>Waiting to start</h1>
   {% else %}
   <h1>{{ 'Waiting for videos' if online else 'Waiting for the worker' }}</h1>
-  <p class="sub">{{ ('Show filenames to add a folder.' if masked else 'Choose Add folder to queue videos from your library.') if online else 'No recent status update. Check the RABBIT container logs.' }}</p>
+  <p class="sub">{{ ('Show filenames to add videos.' if masked else 'Choose Add videos to queue files from your library.') if online else 'No recent status update. Check the RABBIT container logs.' }}</p>
   {% endif %}
 {% endif %}
 </article>

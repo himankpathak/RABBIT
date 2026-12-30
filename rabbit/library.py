@@ -159,7 +159,7 @@ class Library:
                     files.append(entry.name)
         return sorted(folders, key=str.casefold), sorted(files, key=str.casefold)
 
-    def videos(self, folder, recursive, skip=None):
+    def videos(self, folder, recursive, skip=None, selected_files=None):
         pending, seen = [folder], set()
         while pending:
             current = pending.pop()
@@ -174,12 +174,16 @@ class Library:
                 continue
             seen.add(identity(info))
             folders, files = self.contents(current)
+            if selected_files is not None:
+                if not selected_files.issubset(files):
+                    raise ValueError("A selected video is unavailable. Choose the files again.")
+                files = [name for name in files if name in selected_files]
             for name in files:
                 path = current / name
                 info = path.lstat()
                 if stat.S_ISREG(info.st_mode):
                     yield path, (info.st_size, info.st_mtime_ns)
-            if recursive:
+            if recursive and selected_files is None:
                 pending.extend(current / name for name in reversed(folders))
 
 
@@ -213,6 +217,12 @@ def plan(config, state, data):
         raise ValueError("Choose a layout and whether to include subfolders.")
     if folder == library.root:
         raise ValueError("Choose an input folder inside the library.")
+    selected_files = None
+    if "files" in data:
+        files = data["files"]
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+            raise ValueError("Select at least one video in this folder.")
+        selected_files = set(files)
     beside = data.get("beside", False)
     if type(beside) is not bool or (beside and (data.get("prefix") or data.get("output"))):
         raise ValueError("Choose one output location.")
@@ -241,7 +251,7 @@ def plan(config, state, data):
             path: (size, mtime) for path, size, mtime in jobs.execute("SELECT * FROM outputs")
         }
     checked = {}
-    for path, signature in library.videos(folder, recursive, skip=output):
+    for path, signature in library.videos(folder, recursive, skip=output, selected_files=selected_files):
         if results.get(str(path)) == signature:
             continue
         counts["found"] += 1

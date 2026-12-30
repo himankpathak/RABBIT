@@ -626,7 +626,25 @@ $('settings-download').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 const importer = $('importer'), options = $('import-options'), submit = $('import-submit')
-let preview, importing
+let preview, importing, selectedFiles
+
+function selectFiles(files) {
+  selectedFiles = files
+  const details = $('selected-files')
+  details.open = false
+  details.hidden = !files
+  details.querySelector('summary').textContent = files
+    ? files.length + (files.length === 1 ? ' file selected' : ' files selected') : ''
+  const list = details.querySelector('ul')
+  list.replaceChildren()
+  for (const name of files || []) {
+    const item = document.createElement('li')
+    item.textContent = name
+    list.append(item)
+  }
+  $('input-path').readOnly = !!files
+  $('recursive-field').hidden = $('layout-field').hidden = !!files
+}
 
 const defaultOutput = $('output-path').defaultValue
 function folderPath(kind) {
@@ -651,11 +669,11 @@ function resetPreview() {
   const beside = $('beside').checked
   $('output-field').hidden = beside
   $('output-path').disabled = beside
-  $('beside-path').hidden = !beside
-  $('beside-path').textContent = !beside ? '' : input ? input + '/output' : 'Choose an input folder first.'
+  $('beside-path').hidden = !beside || !input
+  $('beside-path').textContent = beside && input ? input + '/output' : ''
   submit.disabled = !input || (!beside && (!output || input === output))
   const hint = $('layout-hint')
-  if (!input) hint.textContent = 'Choose a subfolder of /library to preview the scan.'
+  if (!input) hint.textContent = $('input-path').value.trim() ? 'Choose a subfolder of /library.' : ''
   else if (!beside && input === output) hint.textContent = 'Choose a different output folder.'
   else if (submit.disabled) hint.textContent = defaultOutput === '/output'
     ? 'Choose a folder in /library or /output.' : 'Choose a folder in /library.'
@@ -667,12 +685,21 @@ function closeImport() {
   closePicker()
   importer.close()
   options.reset()
+  selectFiles()
   for (const node of importer.querySelectorAll('input,select,button')) node.disabled = false
   resetPreview()
-  $('layout-hint').replaceChildren()
 }
 const picker = $('folder-picker')
 let pickerRequest, pickerKind, pickerPath, pickerMount
+
+function checkedVideos() {
+  return Array.from($('folders').querySelectorAll('input:checked'), input => input.value)
+}
+function updateFileButton() {
+  const count = checkedVideos().length
+  $('use-files').disabled = !count
+  $('use-files').textContent = count ? 'Use ' + count + (count === 1 ? ' file' : ' files') : 'Use selected files'
+}
 
 function closePicker() {
   pickerRequest?.abort()
@@ -697,22 +724,33 @@ function showFolder(path, data) {
   list.replaceChildren()
   if (path) list.append(button('↑  Parent folder', parts.slice(0,-1).join('/')))
   for (const name of data.folders) list.append(button(name, path ? path + '/' + name : name))
-  if (pickerKind === 'input' && data.files.length) {
+  const canSelect = pickerKind === 'input' && path && data.files.length > 0
+  $('use-folder').textContent = pickerKind === 'input' ? 'Use entire folder' : 'Use this folder'
+  $('use-folder').dataset.variant = canSelect ? 'outline' : 'default'
+  $('use-files').hidden = !canSelect
+  if (canSelect) {
+    const selected = new Set(folderPath('input') === '/library/' + path ? selectedFiles : [])
     const videos = document.createElement('div')
     videos.className = 'picker-videos'
     const heading = document.createElement('strong')
-    heading.textContent = 'Videos in this folder (' + data.files.length + ')'
+    heading.textContent = 'Videos in this folder'
     videos.append(heading)
     for (const name of data.files) {
-      const file = document.createElement('div')
-      file.textContent = name
+      const file = document.createElement('label')
+      const check = document.createElement('input')
+      check.type = 'checkbox'
+      check.value = name
+      check.checked = selected.has(name)
+      file.append(check, name)
       videos.append(file)
     }
+    videos.onchange = updateFileButton
     list.append(videos)
+    updateFileButton()
   }
   list.scrollTop = 0
-  const info = pickerKind === 'input' ? data.videos + ' videos here · ' : ''
-  $('folder-info').textContent = info + data.folders.length + ' subfolders'
+  const info = pickerKind === 'input' ? data.videos + (data.videos === 1 ? ' video · ' : ' videos · ') : ''
+  $('folder-info').textContent = info + data.folders.length + (data.folders.length === 1 ? ' subfolder' : ' subfolders')
   pickerPath = path
   $('use-folder').disabled = pickerKind === 'input' && !path
   if ($('use-folder').disabled) $('folder-info').textContent = 'Open a subfolder to select it.'
@@ -722,6 +760,7 @@ async function browseFolder(path) {
   pickerRequest?.abort()
   const controller = pickerRequest = new AbortController()
   $('use-folder').disabled = true
+  $('use-files').hidden = true
   $('folder-info').textContent = 'Loading folders…'
   try {
     const action = pickerKind === 'input' ? 'browse' : 'browse_output'
@@ -749,7 +788,7 @@ for (const button of document.querySelectorAll('[data-browse]')) {
   button.onclick = () => {
     pickerKind = button.dataset.browse
     const input = pickerKind === 'input'
-    $('picker-title').textContent = input ? 'Choose input folder' : 'Choose output folder'
+    $('picker-title').textContent = input ? 'Choose a folder or files' : 'Choose output folder'
     if ($('picker-roots')) $('picker-roots').hidden = input
     const full = folderPath(pickerKind) || (input ? '/library' : defaultOutput)
     const [mount, ...parts] = full.slice(1).split('/')
@@ -759,7 +798,9 @@ for (const button of document.querySelectorAll('[data-browse]')) {
 }
 $('picker-close').onclick = closePicker
 picker.oncancel = closePicker
-$('use-folder').onclick = () => {
+$('use-folder').onclick = () => useFolder()
+$('use-files').onclick = () => useFolder(checkedVideos())
+function useFolder(files) {
   const path = pickerMount + (pickerPath ? '/' + pickerPath : '')
   closePicker()
   if (pickerKind === 'edit') {
@@ -767,6 +808,7 @@ $('use-folder').onclick = () => {
     $('destination').value = path + '/' + file
     $('invalid').textContent = ''
   } else {
+    if (pickerKind === 'input') selectFiles(files)
     $(pickerKind + '-path').value = path
     resetPreview()
   }
@@ -776,6 +818,7 @@ async function libraryRequest(data, signal) {
     method:'POST', signal, body:JSON.stringify(data),
     headers:{'Content-Type':'application/json','X-Encoder-Mode':'live'}
   })
+  if (response.status === 413) throw new Error('Too many files selected. Choose a smaller batch.')
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || 'Cannot read this folder.')
   return result
@@ -830,7 +873,8 @@ async function scanFolder(action) {
   const summary = $('import-summary')
   summary.textContent = action === 'add' ? 'Adding files…' : 'Scanning…'
   const beside = $('beside').checked
-  const data = {action, folder:folderPath('input').slice('/library/'.length), token, recursive:$('recursive').checked,
+  const data = {action, folder:folderPath('input').slice('/library/'.length), token,
+    files:selectedFiles, recursive:!selectedFiles && $('recursive').checked,
     layout:$('layout').value, beside, output:beside ? undefined : folderPath('output'),
     profile:$('import-profile').value}
   for (const node of importer.querySelectorAll('input,select,button')) node.disabled = true

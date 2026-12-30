@@ -150,6 +150,35 @@ class LibraryTests(unittest.TestCase):
         )
         self.assertFalse(self.work())
 
+    def test_queue_only_selected_files_in_the_open_folder(self):
+        self.fixture("Shows/Café/Two.MP4")
+        self.fixture("Shows/Café/Two.mkv")
+        self.fixture("Shows/Café/Other/One.mkv")
+        selection = {"folder": "Shows/Café", "files": ["One.mkv", "Two.MP4"], "recursive": False}
+        plan = self.post("preview", **selection).json
+        self.assertEqual((plan["found"], plan["count"]), (2, 2))
+        self.fixture("Shows/Café/New.mkv")
+        result = self.post("add", token=plan["token"], **selection)
+        self.assertEqual(result.status_code, 200)
+        self.restart()
+        self.assertEqual(
+            self.queue.execute("SELECT name,destination FROM queue ORDER BY position").fetchall(),
+            [("Shows/Café/One.mkv", "One.mp4"), ("Shows/Café/Two.MP4", "Two.MP4")],
+        )
+
+    def test_invalid_or_stale_file_selection_never_imports_the_folder(self):
+        self.fixture("Shows/Café/Other.mkv")
+        selection = {"folder": "Shows/Café", "recursive": False}
+        for files in ([], None, "One.mkv", [None], ["../One.mkv"], ["Other.mkv", "missing.mkv"]):
+            with self.subTest(files=files):
+                self.assertEqual(self.post("preview", files=files, **selection).status_code, 409)
+        selection["files"] = ["One.mkv"]
+        token = self.post("preview", **selection).json["token"]
+        self.file.unlink()
+        self.file.symlink_to("Other.mkv")
+        self.assertEqual(self.post("add", token=token, **selection).status_code, 409)
+        self.assertFalse(self.waiting())
+
     def test_preview_warns_about_output_files_and_rechecks_before_adding(self):
         (self.output / "Café").mkdir()
         target = self.output / "Café/One.mp4"
