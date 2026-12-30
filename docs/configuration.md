@@ -37,7 +37,7 @@ Check **Last progress** on Overview or open **Logs** for individual sample score
 
 Before saving an MP4, RABBIT checks the duration, chapters, tracks, codecs, video dimensions, audio settings and any tags you asked it to remove. With `[media].verify_decode` enabled (the default), FFmpeg also decodes the video and audio to check for errors. The progress bar resets for this check.
 
-**Pause** keeps the temporary MP4 and your place in validation. **Resume** continues the check. Stopping during validation discards the temporary MP4. To keep the result if it passes, choose **Stop → Finish this file and pause**.
+**Pause** keeps the temporary MP4 and your place in validation. **Resume** continues the check. Stopping during validation discards the temporary MP4. To keep the result if it passes, choose **Stop → Finish this file, then stop the queue**.
 
 ## Logs and sample cache
 
@@ -88,7 +88,9 @@ Finish the queue before changing mount points, including a move from `/watch` to
 
 RABBIT skips hidden files, symbolic links, its selected output folder, state and error directories, empty files, unchanged completed inputs and known results. It never overwrites existing files. If two videos would both become `One.mp4`, the scan skips both. Keep subfolders or queue them with different destinations.
 
-In **Queue**, choose **Edit job** to browse to another folder, type a full MP4 path or change the profile before a job starts. Pause the queue first if you need time. Restarting keeps the queue, edits and queue pause state. A file interrupted during encoding starts over.
+In **Queue**, choose **Edit job** to browse to another folder, type a full MP4 path or change the profile before a job starts. Pause the queue first if you need time. Restarting keeps the queue, edits and queue pause state.
+
+**Stop** stops the queue. You can finish the current file first or stop it immediately. If you stop now, keep the file in the queue to start it over later, or remove it from the queue. The original video stays in your library.
 
 Show filenames to reorder waiting files. Shift-click a checkbox to select a range on the page. You can select more files on other pages, then choose **Move** or **Remove** above the list. Moves keep the selected files in queue order. The active job keeps running and files waiting for a retry keep their delay.
 

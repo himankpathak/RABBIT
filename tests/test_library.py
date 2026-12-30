@@ -338,6 +338,38 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.move("top", [dict(b, added=0)]).status_code, 409)
         self.assertEqual(self.waiting(), [a, b])
 
+    def test_stop_and_remove_keeps_original_and_other_jobs_after_restart(self):
+        self.fixture("Shows/Café/Two.mkv")
+        self.add(layout="flat")
+        pending = self.output / ".encoder-staging/pending.mp4"
+
+        def stop_during_mux(*args, **kwargs):
+            pending.write_bytes(b"incomplete")
+            (trace,) = self.queue.execute("SELECT active FROM control").fetchone()
+            response = self.client.post(
+                "/control", json={"action": "remove", "trace": trace}, headers=self.headers
+            )
+            self.assertEqual(response.status_code, 200)
+            monitor.check_interrupted()
+
+        with (
+            worker.lock_staging(self.output),
+            patch("rabbit.media.probe"),
+            patch("rabbit.policy.tune_job", return_value=self.cfg),
+            patch("rabbit.policy.decide", return_value=(30, "test", None)),
+            patch("rabbit.media.mux", side_effect=stop_during_mux),
+            self.assertLogs("encoder", "INFO") as logs,
+        ):
+            self.assertTrue(self.work())
+        self.assertTrue(next(r for r in logs.records if r.event == "interrupted").fields["removed_from_queue"])
+        self.assertFalse(pending.exists())
+        self.assertFalse((self.output / "One.mp4").exists())
+        self.assertEqual(self.file.read_text(), "placeholder")
+        self.restart()
+        self.assertFalse(self.work())
+        self.assertEqual(self.queue.execute("SELECT name FROM queue").fetchall(), [("Shows/Café/Two.mkv",)])
+        self.assertEqual(self.post("preview", layout="flat").json["examples"], ["One.mp4"])
+
     def test_remove_waiting_job_survives_restart_and_allows_reimport(self):
         self.add()
         key, added = self.queue.execute("SELECT id, added FROM queue").fetchone()

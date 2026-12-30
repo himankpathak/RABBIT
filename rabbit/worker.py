@@ -654,15 +654,18 @@ def process_entries(args, cfg, db, seen, queue, entries, *, added=None):
                         journal=(db, job, started),
                     )
             except monitor.Interrupted:
+                kept = monitor.release(queue, key, keep=True)
+                reason = "Kept in the queue. This file will start over." if kept else "Removed from the queue."
                 event(
                     "interrupted",
-                    "Stopped %s. Requeued from the beginning.",
+                    "Stopped %s. %s",
                     path,
-                    error="Stopped by operator. This file will restart from the beginning.",
+                    reason,
+                    removed_from_queue=not kept,
+                    error=reason,
                     elapsed_seconds=round(time.monotonic() - started, 3),
                     **metrics,
                 )
-                monitor.release(queue, key, keep=True)
                 seen.pop(path, None)
                 continue
             except PublicationError:

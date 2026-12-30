@@ -50,7 +50,7 @@ The dashboard refreshes every two seconds by default. Choose **View log** on Ove
 
 In **Queue**, show filenames to drag waiting files into order. Right-click a file or tap its handle to move it to the top or bottom. To change several files at once, check their boxes and choose **Move** or **Remove** above the list. Use **Edit job** to change a file’s destination or encoding profile.
 
-**Stop** lets you finish the current job or restart it later. **Pause** and **Resume** work during VMAF search, encoding, passthrough and validation. Keep RABBIT running to preserve your progress.
+**Stop** lets you finish the current file or stop now and choose whether to keep it in the queue. **Pause** and **Resume** work during VMAF search, encoding, passthrough and validation. Keep RABBIT running to preserve your progress.
 
 Removing a job leaves the original file in place. Scan its folder to add it again.
 

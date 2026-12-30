@@ -83,7 +83,7 @@
 {% if control %}
 {% set empty_queue = not pager.total and control in ('idle','paused') %}
 {% set can_pause = current and current.stage in ('search','encode','copy','validation') %}
-{% set can_stop = active_trace and control not in ('stopping','skipping') and (not current or current.stage not in ('publish','record','complete','report','quarantine')) %}
+{% set can_stop = active_trace and control != 'stopping' and (not current or current.stage not in ('publish','record','complete','report','quarantine')) %}
 <div class="control {{ control }}" data-control="{{ control }}">
   <div>
     {% if empty_queue %}
@@ -92,15 +92,13 @@
     {% elif control == 'paused' %}
       <strong>Queue paused</strong>
     {% elif control == 'draining' %}
-      <strong>Pausing after this file</strong><small>Wait for “Queue paused” before stopping the worker.</small>
+      <strong>Stopping after this file</strong>
     {% elif control == 'pausing' %}
       <strong>Pausing…</strong>
     {% elif control == 'suspended' %}
       <strong>{{ {'search':'VMAF search', 'validation':'Validation', 'encode':'Encode', 'copy':'Passthrough'}.get(current.stage, 'Job') }} paused</strong><small>Keep the worker running to preserve progress.</small>
-    {% elif control == 'skipping' %}
-      <strong>Moving file to the back</strong>
     {% elif control == 'stopping' %}
-      <strong>Stopping current job</strong><small>Wait for “Queue paused” before stopping the worker.</small>
+      <strong>Stopping now…</strong>
     {% elif control == 'running' %}
       <strong>Processing queue</strong>
     {% else %}
@@ -108,7 +106,7 @@
     {% endif %}
   </div>
   <div class="commands">
-    {% if not empty_queue and (not masked or active_trace or control == 'paused') and control not in ('stopping','skipping') %}
+    {% if not empty_queue and (not masked or active_trace or control == 'paused') and control != 'stopping' %}
       {% if can_stop %}
       <button class="btn stop" data-size="sm" data-variant="ghost" data-action="options" aria-haspopup="dialog" aria-controls="stop-options">Stop…</button>
       {% endif %}
@@ -118,7 +116,7 @@
       <button class="btn" data-size="sm" data-variant="outline" data-action="suspend" data-trace="{{ active_trace }}">Pause</button>
       {% else %}
       <button class="btn" data-size="sm" data-variant="outline" data-action="{{ 'resume' if control in ('paused','draining') else 'pause' }}">
-        {% if control == 'paused' %}Resume queue{% elif control == 'draining' %}Cancel pause{% elif control == 'running' %}Pause after this file{% else %}Pause queue{% endif %}
+        {% if control == 'paused' %}Resume queue{% elif control == 'draining' %}Cancel stop{% elif control == 'running' %}Pause after this file{% else %}Pause queue{% endif %}
       </button>
       {% endif %}
     {% endif %}
@@ -129,27 +127,20 @@
 </div>
 {% if can_stop %}
 <dialog id="stop-options" aria-labelledby="stop-title" aria-describedby="stop-file" data-trace="{{ active_trace }}">
-  <h2 id="stop-title">{{ {'copy':'Stop passthrough?', 'encode':'Stop encoding?', 'search':'Stop VMAF search?', 'validation':'Stop validation?'}.get(current.stage, 'Stop current job?') }}</h2>
-  <p id="stop-file">{% if current %}{{ current.source|filename }}{% if percent != none %} · {{ percent }}% {{ 'checked' if current.checking_decode else 'complete' }}{% endif %}
-    {% if not masked %}<small class="media-path">{{ current.source|media_path }}</small>{% endif %}{% endif %}
-    {% if current.stage == 'validation' %}<strong>Stopping now discards the temporary video. Choose “Finish this file and pause” to keep it if it passes validation.</strong>{% endif %}
-  </p>
-  {% if control != 'draining' %}
-  <button data-action="finish">
-    <strong>Finish this file and pause</strong>
+  <h2 id="stop-title">Stop the queue?</h2>
+  <p id="stop-file">{{ current.source|filename }}{% if percent != none %} · {{ percent }}% {{ 'checked' if current.checking_decode else 'complete' }}{% endif %}</p>
+  <button data-action="finish" {% if control == 'draining' %}disabled{% endif %}>
+    <strong>Finish this file, then stop the queue</strong>
   </button>
-  {% endif %}
-  {% if pager.total %}
-  <button data-action="next">
-    <strong>Move to back and start next</strong>
-    <small>Discard progress. This file will start over after the others.</small>
-  </button>
-  {% endif %}
   <button data-action="stop">
-    <strong>Stop and pause the queue</strong>
-    <small>Discard progress. This file starts over when you resume the queue.</small>
+    <strong>Stop now and keep this file in the queue</strong>
+    <small>This file starts over when you resume.</small>
   </button>
-  <form method="dialog" class="tools"><button class="btn" data-size="sm" autofocus>{{ 'Keep paused' if control == 'suspended' else 'Keep encoding' if control == 'running' and current.stage == 'encode' else 'Cancel' }}</button></form>
+  <button data-action="remove">
+    <strong>Stop now and remove this file from the queue</strong>
+    <small>The original video stays in your library.</small>
+  </button>
+  <form method="dialog" class="tools"><button class="btn" data-size="sm" autofocus>Cancel</button></form>
 </dialog>
 {% endif %}
 {% endif %}
@@ -202,7 +193,7 @@
   </div>
   {% endif %}
 {% else %}
-  {% if control in ('running','draining','stopping','skipping','pausing','suspended') %}
+  {% if control in ('running','draining','stopping','pausing','suspended') %}
   <h1>Waiting for job details</h1>
   {% elif online and pager.total %}
   <h1>Waiting to start</h1>

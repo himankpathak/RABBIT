@@ -239,34 +239,16 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(self.db.execute("SELECT * FROM jobs").fetchall())
         self.assertFalse(list(self.errors.iterdir()))
 
-    def test_move_to_back_starts_next_and_preserves_order_on_restart(self):
+    def test_removal_survives_crash_before_worker_releases_the_last_job(self):
         queue = self.start_queue()
-        for name in ("b.mkv", "c.mkv"):
-            (self.watch / name).write_bytes(b"original")
-        order = []
-
-        def process(path, *args, **kwargs):
-            order.append(path.name)
-            (trace,) = queue.execute("SELECT active FROM control").fetchone()
-            if len(order) == 1:
-                self.assertEqual(monitor.request_control(self.database, "next", trace), "skipping")
-                self.assertTrue(monitor.stop_requested())
-                raise monitor.Interrupted()
-            if len(order) == 2:
-                self.assertEqual(
-                    monitor.request_control(self.database, "finish", trace), "draining"
-                )
-
-        with patch("rabbit.worker.process", side_effect=process):
-            worker.scan(self.args, self.cfg, self.db, {}, queue)
-            self.assertEqual(order, ["a.mkv", "b.mkv"])
-            self.assertEqual(monitor.control_state(queue), "paused")
-            queue.close()
-            queue = self.start_queue()
-            monitor.request_control(self.database, "resume")
-            self.assertEqual(worker.scan(self.args, self.cfg, self.db, {}, queue), 0)
-        self.assertFalse(list(self.errors.iterdir()))
-        self.assertEqual(order, ["a.mkv", "b.mkv", "c.mkv", "a.mkv"])
+        monitor.sync(queue, [("id", "a.mkv", "live", 8, "a.mp4", 0)])
+        monitor.claim(queue, "id", trace="current")
+        monitor.request_control(self.database, "remove", "current")
+        queue.close()
+        reopened = self.start_queue()
+        self.assertIsNone(monitor.next_ready(reopened))
+        self.assertEqual(monitor.control_state(reopened), "paused")
+        self.assertEqual(self.src.read_bytes(), b"original")
 
     def test_controls_require_authentication_live_mode_and_current_attempt(self):
         queue = self.start_queue()
@@ -296,7 +278,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(post("pause").json["state"], "draining")
         self.assertEqual(post("resume").json["state"], "running")
         self.assertEqual(post("suspend", "old").status_code, 409)
-        self.assertEqual(post("next", "new").status_code, 409)
+        self.assertEqual(post("remove", "old").status_code, 409)
         self.assertEqual(post("finish", "old").status_code, 409)
         self.assertEqual(post("suspend", "new").json["state"], "pausing")
         self.assertEqual(post("resume").status_code, 409)

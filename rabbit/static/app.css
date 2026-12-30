@@ -255,7 +255,7 @@ pre{font:12px/1.5 var(--mono);padding:12px;background:var(--soft);border-radius:
 .control{justify-content:space-between;padding:12px 16px;margin-bottom:16px;border:1px solid var(--rule);background:var(--paper);border-radius:12px}
 .control strong,.control small{display:block}
 .control strong{font-size:13px}
-.control:is(.paused,.draining,.stopping,.skipping,.pausing,.suspended){border-color:var(--mark)}
+.control:is(.paused,.draining,.stopping,.pausing,.suspended){border-color:var(--mark)}
 .commands .stop{color:#be4637}
 .dark .commands .stop{color:#ffa69b}
 @media(max-width:680px){
@@ -267,12 +267,10 @@ pre{font:12px/1.5 var(--mono);padding:12px;background:var(--soft);border-radius:
 
 #stop-options h2{margin-bottom:3px}
 #stop-file{font-size:13px;color:var(--dim);margin-bottom:18px}
-#stop-file strong{display:block;margin-top:10px;color:var(--ink)}
 #stop-options button[data-action]{display:block;width:100%;border:1px solid var(--rule);text-align:left;padding:12px 14px;margin-top:8px;border-radius:10px;white-space:normal}
 #stop-options small{display:block;margin-top:3px;font-weight:400;color:var(--dim);font-size:13px}
-#stop-options [data-action=finish] strong{color:var(--ink)}
-#stop-options button:is([data-action=next],[data-action=stop]) strong{color:#b1392a}
-.dark #stop-options button:is([data-action=next],[data-action=stop]) strong{color:#ffa69b}
+#stop-options button:disabled{opacity:.55;cursor:default}
+#stop-options [data-action=remove] strong{color:var(--red)}
 
 #settings-editor{width:min(680px,94vw)}
 #settings-editor .heading{margin-top:0}

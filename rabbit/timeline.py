@@ -201,7 +201,9 @@ def build(rows, job, masked):
                 {
                     "review": "Needs review",
                     "failed": "Failed",
-                    "interrupted": "Stopped and requeued",
+                    "interrupted": "Stopped and removed from the queue"
+                    if row.get("removed_from_queue")
+                    else "Stopped and kept in the queue",
                 }[kind],
                 None if masked or kind == "interrupted" else summary,
                 f"Retry in {duration(retry)}" if retry else None,

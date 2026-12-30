@@ -97,7 +97,8 @@ def open_queue(state):
         ).fetchone():
             db.execute("ALTER TABLE control ADD COLUMN hold TEXT")
         db.execute("INSERT OR IGNORE INTO control(id,paused) VALUES(1,0)")
-        # Only the queue pause survives a restart. The old FFmpeg process is gone.
+        # Honor a confirmed removal even if the worker died while stopping the tool.
+        db.execute("DELETE FROM queue WHERE running=1 AND (SELECT hold FROM control)='removing'")
         db.execute("UPDATE control SET interrupt=NULL, active=NULL, hold=NULL")
         for (name,) in db.execute("SELECT name FROM queue WHERE running=1"):
             log.warning("Recovering an interrupted queue entry %s", name)
@@ -289,7 +290,7 @@ def control_state(db):
         "SELECT paused, interrupt, hold, EXISTS(SELECT 1 FROM queue WHERE running=1) FROM control"
     ).fetchone()
     if interrupt and busy:
-        return "stopping" if paused else "skipping"
+        return "stopping"
     if not paused:
         return "running" if busy else "idle"
     if not busy:
@@ -301,7 +302,7 @@ def request_control(database, action, key=None):
     with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         state = control_state(db)
-        if action in ("stop", "next", "finish", "suspend", "continue"):
+        if action in ("stop", "remove", "finish", "suspend", "continue"):
             if not key or not db.execute("SELECT 1 FROM control WHERE active=?", (key,)).fetchone():
                 raise ValueError("The running file has changed. Refresh and try again.")
         elif action not in ("pause", "resume"):
@@ -313,23 +314,16 @@ def request_control(database, action, key=None):
             "continue": ("pausing", "suspended"),
             "finish": ("running", "pausing", "suspended"),
             "stop": ("running", "draining", "pausing", "suspended"),
-            "next": ("running", "draining", "pausing", "suspended"),
+            "remove": ("running", "draining", "pausing", "suspended"),
         }
         if state not in allowed[action]:
             raise ValueError("The queue state changed. Refresh and try again.")
-        if action == "next":
-            last = db.execute(
-                "SELECT max(position) FROM queue WHERE running=0 AND position>=0"
-            ).fetchone()[0]
-            if last is None:
-                raise ValueError("There is no other file in the queue.")
-            db.execute("UPDATE queue SET position=? WHERE running=1", (last + 1,))
         db.execute(
             "UPDATE control SET paused=?, interrupt=?, hold=?",
             (
-                action not in ("resume", "continue", "next"),
-                key if action in ("stop", "next") else None,
-                "pausing" if action == "suspend" else None,
+                action not in ("resume", "continue"),
+                key if action in ("stop", "remove") else None,
+                {"suspend": "pausing", "remove": "removing"}.get(action),
             ),
         )
         return control_state(db)
@@ -337,6 +331,9 @@ def request_control(database, action, key=None):
 
 def release(db, key, *, keep, delay=0):
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        if keep and db.execute("SELECT hold FROM control").fetchone()[0] == "removing":
+            keep = False
         if keep:
             db.execute(
                 "UPDATE queue SET running=0, ready_at=? WHERE id=?", (time.time() + delay, key)
@@ -344,6 +341,7 @@ def release(db, key, *, keep, delay=0):
         else:
             db.execute("DELETE FROM queue WHERE id=?", (key,))
         db.execute("UPDATE control SET interrupt=NULL, active=NULL, hold=NULL")
+    return keep
 
 
 def paused_seconds():

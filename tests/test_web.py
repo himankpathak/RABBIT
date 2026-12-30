@@ -295,7 +295,6 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("private.mkv", starting)
         self.assertNotIn("data-edit=", starting)
         self.assertNotIn('data-remove="queue"', starting)
-        self.assertNotIn('data-action="next"', starting)
 
         job = {
             "trace_id": "live-trace",
@@ -363,7 +362,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("<option>Passthrough</option>", passthrough)
         self.assertIn("Passthrough <b>", passthrough)
         interrupted = self.panel("view=history&outcome=Interrupted")
-        self.assertIn("Stopped and requeued", interrupted)
+        self.assertIn("Stopped and kept in the queue", interrupted)
         self.assertNotIn("Saved output", interrupted)
         self.assertNotIn("Copied", passthrough)
         last = self.panel("view=history&live=1&page=20")
