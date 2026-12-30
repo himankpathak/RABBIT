@@ -1,6 +1,7 @@
 """Exercise folder imports with inert path fixtures. No media tools are involved."""
 
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rabbit import media, monitor, settings, web, worker
+from rabbit import history, media, monitor, settings, web, worker
 from tests.login import sign_in
 
 
@@ -530,6 +531,48 @@ class LibraryTests(unittest.TestCase):
             self.assertTrue(self.work())
             self.assertFalse(self.work())
             process.assert_not_called()
+
+    def test_requeue_review_from_history_keeps_source_and_rechecks_destination(self):
+        self.add()
+        logs = self.state / "logs"
+        with (
+            self.assertLogs("encoder", "INFO"),
+            patch("rabbit.worker.process", side_effect=media.Review("check tracks")),
+        ):
+            logging.getLogger("encoder").addHandler(history.DailyLog(logs, 90, False))
+            self.assertTrue(self.work())
+        (job,) = web.summaries(web.log_paths())
+        target = "/library/Converted/New.mp4"
+        data = {"id": job["trace_id"], "path": target, "profile": "anime"}
+
+        def retry(**changes):
+            return self.client.post("/queue/requeue", headers=self.headers, json=data | changes)
+
+        self.assertEqual(self.client.post("/queue/requeue", json=data).status_code, 403)
+        self.assertEqual(retry(id="missing").status_code, 409)
+        self.assertEqual(retry(path="/library/../other.mp4").status_code, 409)
+        self.assertEqual(retry(profile="missing").status_code, 409)
+        original = self.file.rename(self.file.with_suffix(".bak"))
+        self.assertEqual(retry().status_code, 409)
+        self.file.write_text("different source")
+        self.assertEqual(retry().status_code, 409)
+        original.replace(self.file)
+        existing = self.fixture("Converted/New.mp4")
+        self.assertEqual(retry().status_code, 409)
+        self.assertEqual(existing.read_text(), "placeholder")
+        existing.unlink()
+        self.assertEqual(retry().status_code, 204)
+        self.assertEqual(retry().status_code, 409)
+        self.restart()
+        with patch("rabbit.worker.process") as process:
+            self.assertTrue(self.work())
+            source, destination, _, config, *_ = process.call_args.args
+            self.assertEqual((source, destination), (self.file, existing))
+            self.assertEqual(config["encode"]["profile"], "anime")
+        self.assertEqual(self.file.read_text(), "placeholder")
+        self.assertFalse(self.work())
+        self.assertEqual(retry().status_code, 409)
+        self.assertEqual(web.summaries(web.log_paths()), [job])
 
     def test_publish_then_rescan_and_admit_only_new_files(self):
         self.add(prefix="Archive")

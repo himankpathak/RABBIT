@@ -724,6 +724,25 @@ def queue_selection(items):
     return jobs
 
 
+@app.post("/queue/requeue")
+def requeue():
+    data = queue_request()
+    if not all(isinstance(data.get(k), str) for k in ("id", "path", "profile")):
+        abort(400)
+    try:
+        job = next((j for j in summaries(log_paths()) if j["trace_id"] == data["id"]), None)
+        if not job or job["event"] != "review" or not job.get("source"):
+            return "This review is no longer available.", 409
+        library.requeue(g.settings, STATE, job, data["path"], data["profile"])
+    except ValueError as exc:
+        return str(exc), 409
+    except OSError, sqlite3.Error:
+        app.logger.exception("Cannot requeue a reviewed file")
+        return "Check the mounted folders and worker queue.", 409
+    app.logger.info("Requeued review %s", data["id"])
+    return "", 204
+
+
 @app.post("/queue/move")
 def move():
     data = queue_request()

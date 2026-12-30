@@ -8,10 +8,11 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from rabbit import media, monitor, web
+from rabbit import library, media, monitor, web, worker
 
 TITLES = (
     "Wild Coast",
@@ -263,6 +264,19 @@ def dataset():
 
 def seed(state, db):
     active, queue, _, events = dataset()
+    if os.getenv("RABBIT_DEMO_DIR") == str(state):
+        # The demo has no worker. Give reviews inert source files for the real retry checks.
+        with closing(sqlite3.connect(state / "jobs.sqlite3")) as jobs:
+            worker.init_database(jobs)
+        for row in events:
+            if row["event"] == "review":
+                source = state / row["source"].lstrip("/")
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text("Demo placeholder")
+                row.update(
+                    source=str(source),
+                    job_id=library.job_id(source, worker.stamp(source), state / "output"),
+                )
     monitor.sync(
         db,
         [

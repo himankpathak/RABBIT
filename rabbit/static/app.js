@@ -44,7 +44,7 @@ function queueControls() {
   const selected = new Map()
   const rows = root => [...root.querySelectorAll('[data-queued]')]
   const ref = row => ({id:row.dataset.queued, added:Number(row.dataset.added)})
-  let lastChecked, menuJobs, menuScroll, trigger, dragging, dropRow
+  let lastChecked, menuScroll, trigger, dragging, dropRow
 
   function render(root = panel) {
     const bar = root.querySelector('.selection')
@@ -84,20 +84,66 @@ function queueControls() {
 
   function closeMenu() {
     menu.hidden = true
-    trigger?.removeAttribute('aria-expanded')
-    trigger = menuJobs = null
+    if (trigger?.getAttribute('aria-controls') === menu.id) trigger.removeAttribute('aria-expanded')
+    trigger = null
+    menu.replaceChildren()
   }
 
-  function openMenu(row, button, x, y) {
+  function action(label, run, danger = false) {
+    const item = document.createElement('button')
+    item.textContent = label
+    item.classList.toggle('danger', danger)
+    item.onclick = () => {
+      const target = trigger
+      closeMenu()
+      target.focus({preventScroll:true})
+      run()
+    }
+    menu.append(item)
+  }
+
+  function queueActions(row) {
+    const jobs = jobsFor(row)
+    if (jobs.length > 1) {
+      const count = document.createElement('small')
+      count.textContent = jobs.length + ' selected'
+      menu.append(count)
+    } else if (row) {
+      action('Edit job…', () => row.querySelector('[data-edit]').click())
+    }
+    for (const [move, label] of [['top','Move to top'], ['up','Move up'], ['down','Move down'], ['bottom','Move to bottom']]) {
+      action(label, () => updateDashboard('/queue/move', {jobs, action:move}))
+    }
+    if (row) action('Remove from queue…', () => confirmRemoval(row, jobs), true)
+  }
+
+  function historyActions(job) {
+    if (job.dataset.job) action('View details', () => job.click())
+    if (masked) {
+      action('Show filenames', () => $('privacy').click())
+      return
+    }
+    if (job.hasAttribute('data-requeue')) action('Add back to queue…', () => retryJob(job))
+    action('Delete from history…', () => confirmHistoryRemoval(job), true)
+  }
+
+  function quickActions() {
+    if ($('add-folder')) action('Add videos…', () => $('add-folder').click())
+    for (const link of document.querySelectorAll('nav [data-view]:not([aria-current])')) {
+      action(link.textContent, () => navigate(link.dataset.view))
+    }
+    if (!masked && $('settings')) action('Settings…', () => $('settings').click())
+    action(masked ? 'Show filenames' : 'Hide filenames', () => $('privacy').click())
+    const dark = document.documentElement.classList.contains('dark')
+    action(dark ? 'Use light theme' : 'Use dark theme', () => $('theme').click())
+  }
+
+  function openMenu(button, populate, x, y) {
     closeMenu()
-    menuJobs = jobsFor(row)
-    menu.querySelector('[data-move=remove]').hidden = !row
+    populate()
     menuScroll = scrollY
     trigger = button
-    trigger.setAttribute('aria-expanded', 'true')
-    const count = $('menu-count')
-    count.hidden = menuJobs.length === 1
-    count.textContent = menuJobs.length + ' selected'
+    if (button.getAttribute('aria-controls') === menu.id) trigger.setAttribute('aria-expanded', 'true')
     const rect = button.getBoundingClientRect()
     menu.hidden = false
     menu.style.left = Math.max(8, Math.min(x ?? rect.left, innerWidth - menu.offsetWidth - 8)) + 'px'
@@ -108,7 +154,7 @@ function queueControls() {
   panel.addEventListener('click', e => {
     const row = e.target.closest('[data-queued]')
     const button = e.target.closest('button')
-    if (button?.matches('.grip, #queue-actions')) return openMenu(row, button)
+    if (button?.matches('.grip, #queue-actions')) return openMenu(button, () => queueActions(row))
     if (button?.id === 'remove-selected') {
       if (!changingQueue) confirmRemoval(panel.querySelector('.row.selected'), jobsFor())
       return
@@ -131,23 +177,32 @@ function queueControls() {
     render()
   })
 
-  panel.addEventListener('contextmenu', e => {
-    const row = e.target.closest('[data-queued]')
-    if (!row) return
+  document.addEventListener('contextmenu', e => {
+    if (e.shiftKey || e.target.closest('input, textarea, select, a, pre, dialog, [contenteditable]') ||
+        !window.getSelection().isCollapsed || changingQueue) return
     e.preventDefault()
-    openMenu(row, row.querySelector('.grip'), e.clientX || undefined, e.clientY || undefined)
+    if (menu.contains(e.target)) return
+    const row = e.target.closest('[data-queued]')
+    const job = e.target.closest('[data-history]')
+    const waiting = e.target.closest('.row')?.querySelector('[data-edit]')
+    const active = e.target.closest('.active-job, article[data-stage], #jobs [data-stage][data-job]')
+    const show = (target, populate) => openMenu(target, populate, e.clientX || undefined, e.clientY || undefined)
+    if (row) return show(row.querySelector('.grip'), () => queueActions(row))
+    if (job) return show(job, () => historyActions(job))
+    if (waiting) return show(waiting, () => {
+      action('Edit job…', () => waiting.click())
+      action('Remove from queue…', () => waiting.closest('.row').querySelector('[data-remove]').click(), true)
+    })
+    if (active) return show(active, () => {
+      const log = active.querySelector('[data-job]') || active
+      action(log.getAttribute('aria-expanded') === 'true' ? 'Hide log' : 'View log', () => log.click())
+      for (const control of panel.querySelectorAll('.commands [data-action]')) {
+        action(control.textContent.trim(), () => control.click(), control.classList.contains('stop'))
+      }
+    })
+    show(e.target, quickActions)
   })
 
-  menu.addEventListener('click', e => {
-    const action = e.target.dataset.move
-    if (!action) return
-    const jobs = menuJobs
-    const row = trigger.closest('[data-queued]')
-    trigger.focus({preventScroll:true})
-    closeMenu()
-    if (action === 'remove') confirmRemoval(row, jobs)
-    else updateDashboard('/queue/move', {jobs, action})
-  })
   menu.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       trigger.focus({preventScroll:true})
@@ -165,6 +220,7 @@ function queueControls() {
     })
   }
   window.addEventListener('resize', closeMenu)
+  window.addEventListener('blur', closeMenu)
   window.addEventListener('scroll', () => {
     if (!menu.hidden && scrollY !== menuScroll) closeMenu()
   })
@@ -387,6 +443,18 @@ function closeRemoval() {
   removal.close()
 }
 
+function confirmHistoryRemoval(target) {
+  const all = target.dataset.remove === 'all'
+  const job = target.closest('[data-history]')
+  removing = all ? {kind:'all', id:target.dataset.key} : {kind:'history', id:job.dataset.history}
+  $('remove-title').textContent = all ? 'Clear all history?' : 'Delete from history?'
+  $('remove-file').textContent = job?.dataset.source || ''
+  $('remove-note').textContent = (all ? 'This removes every entry, including jobs outside the current filter. ' : '')
+    + 'Videos and worker logs stay intact. Completed videos will still be skipped on rescan.'
+  $('remove-confirm').textContent = all ? 'Clear history' : 'Delete entry'
+  removal.showModal()
+}
+
 function confirmRemoval(target, jobs) {
   if (jobs || target.dataset.remove === 'queue') {
     const multiple = jobs?.length > 1
@@ -397,15 +465,7 @@ function confirmRemoval(target, jobs) {
     $('remove-note').textContent = multiple ? 'The original files stay in your library. You can queue them again.'
       : 'The original file stays in your library. You can queue it again.'
     $('remove-confirm').textContent = 'Remove'
-  } else {
-    const all = target.dataset.remove === 'all'
-    removing = {kind:target.dataset.remove, id:target.dataset.key}
-    $('remove-title').textContent = all ? 'Clear all history?' : 'Delete from history?'
-    $('remove-file').textContent = all ? '' : $('inspector').querySelector('.media-path').textContent
-    $('remove-note').textContent = (all ? 'This removes every entry, including jobs outside the current filter. ' : '')
-      + 'Videos and worker logs stay intact. Completed videos will still be skipped on rescan.'
-    $('remove-confirm').textContent = all ? 'Clear history' : 'Delete entry'
-  }
+  } else return confirmHistoryRemoval(target)
   removal.showModal()
 }
 $('remove-cancel').onclick = closeRemoval
@@ -483,23 +543,38 @@ document.addEventListener('click', e => {
     else navigate('history', b.dataset.job)
   }
   if (b.id === 'back') document.querySelector('.history').classList.remove('inspecting')
+  if (!masked && b.hasAttribute('data-retry')) retryJob(b.closest('[data-history]'))
   if (!masked && b.dataset.edit) {
     const row = b.closest('.row')
     const output = row.querySelector('[data-relative]')
     editing = {id:b.dataset.edit, previous:output.dataset.relative,
       previousBase:output.dataset.base, previousProfile:b.dataset.profile}
-    $('profile').options[0].textContent = 'Default (' + b.dataset.default + ')'
-    $('profile').value = b.dataset.profile
-    $('source').textContent = row.querySelector('.title').textContent
-    $('source-path').textContent = row.querySelector('.source-path').textContent
-    $('destination').value = output.textContent
-    $('invalid').textContent = ''
-    dialog.showModal()
-    const field = $('destination')
-    field.focus()
-    field.setSelectionRange(field.value.lastIndexOf('/') + 1, field.value.length - 4)
+    openEditor(row.querySelector('.source-path').textContent, output.textContent, b.dataset.profile, b.dataset.default)
   }
 })
+
+function retryJob(row) {
+  const {history, source, requeue, profile} = row.dataset
+  const file = source.split('/').pop().replace(/\.[^.]+$/, '.mp4')
+  editing = {id:history, retry:true, previous:requeue || defaultOutput + '/' + file}
+  openEditor(source, editing.previous, profile)
+}
+
+function openEditor(source, path, profile, defaultProfile) {
+  $('edit-title').textContent = editing.retry ? 'Add back to queue' : 'Edit job'
+  dialog.querySelector('[type=submit]').textContent = editing.retry ? 'Add to queue' : 'Save changes'
+  $('profile').options[0].textContent = defaultProfile ? 'Default (' + defaultProfile + ')' : 'Default'
+  $('profile').value = profile
+  if ($('profile').selectedIndex < 0) $('profile').value = ''
+  $('source').textContent = source.split('/').pop()
+  $('source-path').textContent = source
+  $('invalid').textContent = ''
+  const field = $('destination')
+  field.value = path
+  dialog.showModal()
+  field.focus()
+  field.setSelectionRange(path.lastIndexOf('/') + 1, path.length - 4)
+}
 
 $('cancel').onclick = $('edit-close').onclick = () => dialog.close()
 dialog.onclose = () => { editing = null }
@@ -513,7 +588,7 @@ dialog.querySelector('form').onsubmit = async e => {
   }
   const job = editing
   try {
-    const result = await dashboardFetch('/destination', {
+    const result = await dashboardFetch(job.retry ? '/queue/requeue' : '/destination', {
       method:'POST', headers:{'Content-Type':'application/json','X-Encoder-Mode':'live'},
       body:JSON.stringify({...job, path, profile:$('profile').value})
     })
@@ -524,7 +599,10 @@ dialog.querySelector('form').onsubmit = async e => {
   }
   if (job !== editing) return
   dialog.close()
-  load(view, null, false, $('page')?.value)
+  if (job.retry) {
+    showToast('Added back to the queue.')
+    navigate('queue')
+  } else load(view, null, false, $('page')?.value)
 }
 
 const settingsEditor = $('settings-editor')

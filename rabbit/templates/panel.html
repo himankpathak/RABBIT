@@ -1,4 +1,14 @@
 {% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="#{{ name }}"/></svg>{% endmacro %}
+{% macro history_attrs(item) -%}
+  data-history="{{ item.trace_id }}"
+  {% if not masked %}
+    data-source="{{ item.source|media_path }}"
+    {% if item.label == 'Review' %}
+      data-requeue="{{ item.destination|media_path if item.destination else '' }}"
+      data-profile="{{ item.profile if item.route == 'queue' else '' }}"
+    {% endif %}
+  {% endif %}
+{%- endmacro %}
 {% macro paths(item) %}
 {% if not masked %}
   <small class="media-path">{{ item.source|media_path }}</small>
@@ -275,7 +285,7 @@
 <div class="heading"><h2>Recent jobs</h2><button data-view="history">View all {{ icon('chev') }}</button></div>
 <div class="list">
 {% for j in jobs %}
-  <button class="row" data-job="{{ j.trace_id }}">
+  <button class="row" data-job="{{ j.trace_id }}" {{ history_attrs(j) }}>
     <span class="info"><span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}<small>{{ j.timestamp|localtime }}</small></span>
     {{ outcome(j.label) }}
     <span class="duration">{{ j.elapsed_seconds|duration }}</span>
@@ -305,7 +315,7 @@
         </button>
       {% endif %}
       {% for j in jobs %}
-        <button data-job="{{ j.trace_id }}" data-label="{{ j.label }}" {% if j == job %}aria-current="true"{% endif %}>
+        <button data-job="{{ j.trace_id }}" {{ history_attrs(j) }} data-label="{{ j.label }}" {% if j == job %}aria-current="true"{% endif %}>
           <span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}
           <small class="job-meta">{{ outcome(j.label) }}<span>{{ j.elapsed_seconds|duration }}</span><time>{{ j.timestamp|localtime('%m-%d %H:%M') }}</time></small>
         </button>

@@ -6,7 +6,7 @@ import sqlite3
 import stat
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import monitor
@@ -283,13 +283,7 @@ def plan(config, state, data):
         default = default_profile(config, str(source))
         candidates.append((key, str(source), default, signature[0], str(dest), profile))
 
-    database = state / "dashboard" / "queue.sqlite3"
-    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
-        db.execute("BEGIN IMMEDIATE" if action == "add" else "BEGIN")
-        queued, reserved = set(), set()
-        for key, dest, saved in db.execute("SELECT id,destination,output_base FROM queue"):
-            queued.add(key)
-            reserved.add(f"{saved or library.default}/{dest}".casefold())
+    with queue_entries(state, library.default, write=action == "add") as (db, queued, reserved):
         remaining = [row for row in candidates if row[0] not in queued]
         counts["queued"] = len(candidates) - len(remaining)
         targets = Counter(row[4].casefold() for row in remaining)
@@ -307,14 +301,7 @@ def plan(config, state, data):
                 if existing:
                     raise ValueError(f"Output already exists: {base}/{existing[0]}. Preview again.")
                 raise ValueError("The folder or queue changed. Preview it again.")
-            position = db.execute("SELECT coalesce(max(position),-1)+1 FROM queue").fetchone()[0]
-            now = time.time()
-            db.executemany(
-                """INSERT INTO queue
-                (id,name,profile,bytes,destination,profile_override,default_destination,position,added,ready_at,output_base)
-                VALUES (?1,?2,?3,?4,?5,?6,?5,?7,?8,?8,?9)""",
-                ((*row, position + i, now, selected) for i, row in enumerate(ready)),
-            )
+            append_entries(db, ready, selected)
     return {
         **counts,
         "base": base,
@@ -326,3 +313,66 @@ def plan(config, state, data):
         "existing_paths": existing[:3],
         "blocked": conflicts[:3],
     }
+
+
+def requeue(config, state, job, destination, profile):
+    library = Library(config["watch"])
+    source = Path(job["source"])
+    if not source.is_relative_to(library.root):
+        raise ValueError("This video is outside the mounted library.")
+    name = str(source.relative_to(library.root))
+    names = parts(name)
+    if len(names) < 2 or source.suffix.lower() not in library.extensions:
+        raise ValueError("Choose a video inside a library folder.")
+    library.folder("/".join(names[:-1]))
+    try:
+        info = source.lstat()
+    except FileNotFoundError:
+        raise ValueError("The source is missing. Scan the folder again.") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("The source is missing or unavailable. Scan the folder again.")
+    signature = (info.st_size, info.st_mtime_ns)
+    key = job_id(source, signature, library.output)
+    if key != job.get("job_id") or not info.st_size:
+        raise ValueError("The source or library changed. Scan the folder again.")
+    if profile and profile not in config["profiles"]:
+        raise ValueError("Choose an available profile.")
+    base, path = library.destination(destination)
+    with queue_entries(state, library.default, write=True) as (db, queued, reserved):
+        if key in queued:
+            raise ValueError("This file is already in the queue.")
+        if f"{base or library.default}/{path}".casefold() in reserved:
+            raise ValueError("Another queued file uses this output path.")
+        database = state / "jobs.sqlite3"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as jobs:
+            if jobs.execute("SELECT 1 FROM jobs WHERE id=? AND status='done'", (key,)).fetchone():
+                raise ValueError("This video has already been processed.")
+            if jobs.execute(
+                "SELECT 1 FROM outputs WHERE path=? AND size=? AND mtime=?", (str(source), *signature)
+            ).fetchone():
+                raise ValueError("This file is a RABBIT output.")
+        row = (key, name, default_profile(config, name), info.st_size, path, profile)
+        append_entries(db, [row], base)
+
+
+@contextmanager
+def queue_entries(state, default, *, write):
+    database = state / "dashboard" / "queue.sqlite3"
+    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        queued, reserved = set(), set()
+        for key, dest, saved in db.execute("SELECT id,destination,output_base FROM queue"):
+            queued.add(key)
+            reserved.add(f"{saved or default}/{dest}".casefold())
+        yield db, queued, reserved
+
+
+def append_entries(db, ready, selected):
+    position = db.execute("SELECT coalesce(max(position),-1)+1 FROM queue").fetchone()[0]
+    now = time.time()
+    db.executemany(
+        """INSERT INTO queue
+        (id,name,profile,bytes,destination,profile_override,default_destination,position,added,ready_at,output_base)
+        VALUES (?1,?2,?3,?4,?5,?6,?5,?7,?8,?8,?9)""",
+        ((*row, position + i, now, selected) for i, row in enumerate(ready)),
+    )
