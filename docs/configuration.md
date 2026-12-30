@@ -17,6 +17,7 @@ You can also edit the file directly in the folder you mounted at `/state` (`STAT
 - `WEB_USERNAME` defaults to `admin`. Set `WEB_PASSWORD` before starting RABBIT. Use these credentials on the sign-in page. Sign in again after a restart or after seven days.
 - `WEB_PORT` sets the dashboard port on the host. It defaults to `8600`. The container listens on `8080`.
 - `PUID` and `PGID` set the user and group IDs for the container. Both default to `1000`. If you used `NAS_UID` and `NAS_GID`, rename them before you redeploy.
+- Leave `ENCODER_CPUS` unset or set it to `0` for no CPU limit. To leave room for other apps, set a limit such as `ENCODER_CPUS=8`. The limit applies to the whole container. FFmpeg, SVT-AV1-HDR and ab-av1 choose their own thread counts.
 - `TZ` sets the dashboard and container time zone. Use a name such as `Europe/Paris`. The default is `UTC`. RABBIT keeps timestamps in JSON logs and error reports in UTC and rotates logs at midnight UTC.
 
 Use the same Compose file in Portainer. The existing `/state` mount covers your settings.

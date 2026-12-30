@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     init: true
     user: "${PUID:-1000}:${PGID:-1000}"
-    cpus: "${ENCODER_CPUS:-4}"
+    cpus: "${ENCODER_CPUS:-0}"
     read_only: true
     tmpfs:
       - /tmp
