@@ -1,6 +1,6 @@
 <div id="inspector" {% if not job and not inspecting_live and not rows %}hidden{% endif %}>
 {% if job %}
-  <div class="heading"><span class="tag {{ job.label }}">{{ job.label }}</span><small>{{ job.timestamp|localtime }}</small>
+  <div class="heading">{{ outcome(job.label) }}<small>{{ job.timestamp|localtime }}</small>
     {% if not masked %}<button data-remove="history" data-key="{{ job.trace_id }}" aria-label="Delete from history" title="Delete from history" aria-haspopup="dialog">{{ icon('trash') }}</button>{% endif %}
   </div>
   <h1>{{ job.source|filename }}</h1>
@@ -25,11 +25,14 @@
   {% if job.paused_seconds %}<small>Total time includes {{ job.paused_seconds|duration }} paused.</small>{% endif %}
   {% if stages %}
   <h3>Tool time by stage</h3>
-  <div class="segments">{% for name,t in stages.items() %}<i style="flex:{{ t }}"></i>{% endfor %}</div>
-  <div class="legend">{% for name,t in stages.items() %}<span>{{ name|replace('_',' ')|capitalize }} <b>{{ t|duration if t>=1 else '<1s' }}</b></span>{% endfor %}</div>
+  <div class="segments">{% for name,t in stages.items() %}<i data-stage="{{ name }}" style="flex:{{ t }}"></i>{% endfor %}</div>
+  <div class="legend">{% for name,t in stages.items() %}<span data-stage="{{ name }}">{{ name|replace('_',' ')|capitalize }} <b>{{ t|duration if t>=1 else '<1s' }}</b></span>{% endfor %}</div>
   {% endif %}
 {% elif inspecting_live %}
-  <h1>{{ current.source|filename }}</h1>{{ paths(current) }}<p class="sub">{{ live_status() }}</p>
+  <div data-stage="{{ stage }}">
+    <h1>{{ current.source|filename }}</h1>{{ paths(current) }}
+    {{ live_status() }}
+  </div>
 {% endif %}
 {% include 'events.html' %}
 </div>

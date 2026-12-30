@@ -24,19 +24,38 @@
     {{ size_metric('Last estimate' if searching else 'Est. output', item.predicted_bytes, item.predicted_video_kbps) }}
   {% endif %}
 {% endmacro %}
-{% macro stage_name() -%}
-  {{ 'Paused' if control == 'suspended' or current.suspended_at else {'encode':'Encoding','copy':'Passthrough','search':'Finding CRF','validation':'Validating'}.get(current.stage,current.stage|default('Starting')|replace('_',' ')|capitalize) }}
+{% macro outcome(label) -%}
+  {% set glyph = {'Encoded':'tick','Passthrough':'forward','Review':'alert','Failed':'failed','Interrupted':'interrupted'} %}
+  <span class="tag {{ label }}">{{ icon(glyph[label]) }}{{ label }}</span>
 {%- endmacro %}
-{% macro live_status() -%}
-  {{ stage_name() }}
-  {%- if search %} · Attempt {{ search.attempt }}{% if search.sample %} · Sample {{ search.sample }} of {{ search.total }}{% endif %}
-  {%- elif percent != none %} · {{ percent }}%{% endif %}
-  {%- if elapsed != none %} · {{ elapsed|duration }} active{% endif %}
+{% set paused = control == 'suspended' or (current and current.suspended_at) %}
+{% set stage = 'paused' if paused else current.stage|default('starting') if current else '' %}
+{% macro stage_badge() -%}
+  {% set name = {'encode':'Encoding','copy':'Passthrough','search':'Finding CRF','validation':'Validating'} %}
+  <span class="tag live">{% if paused %}{{ icon('pause') }}{% else %}<span class="signal" aria-hidden="true"><i></i><i></i><i></i></span>{% endif %}{{ name.get(stage,stage|replace('_',' ')|capitalize) }}</span>
 {%- endmacro %}
+{% macro meter() %}
+  {% if search %}
+    <progress {% if search.total %}max="{{ search.total }}" value="{{ search.completed }}"{% endif %} aria-label="Samples scored for this CRF"></progress>
+  {% elif percent != none %}
+    <progress max="100" value="{{ percent }}" aria-label="Current stage"></progress>
+  {% elif not paused %}
+    <progress aria-label="Current stage"></progress>
+  {% endif %}
+{% endmacro %}
+{% macro live_status() %}
+  <small class="job-meta">
+    {{ stage_badge() }}
+    {% if search %}<span>Attempt {{ search.attempt }}{% if search.sample %} · Sample {{ search.sample }} of {{ search.total }}{% endif %}</span>
+    {% elif percent != none %}<b>{{ percent }}%</b>{% endif %}
+    {% if elapsed != none %}<span>{{ elapsed|duration }} active</span>{% endif %}
+  </small>
+  {{ meter() }}
+{% endmacro %}
 {% macro active_summary() %}
   <span class="title" title="{{ current.source|filename }}">{{ current.source|filename }}</span>
   {% if not masked %}<small class="path">{{ current.source|media_path }}</small>{% endif %}
-  <small class="status">{{ icon('pulse') if view == 'history' }}{{ live_status() }}</small>
+  {{ live_status() }}
 {% endmacro %}
 {% macro log(entries) %}
 <div class="journal">
@@ -135,11 +154,11 @@
 {% endif %}
 {% endif %}
 {% if view == 'overview' and control != 'paused' and not empty_queue %}
-<article>
+<article{% if current %} data-stage="{{ stage }}"{% endif %}>
 {% if current %}
   <div class="media">
     <div class="info">
-      <span class="status">{{ icon('pulse') }}{{ stage_name() }}</span>
+      {{ stage_badge() }}
       <h1>{{ current.source|filename }}</h1>
       {{ paths(current) }}
       <p class="sub">{% if current.duration_seconds %}{{ current.duration_seconds|duration }} · {% endif %}{% if current.height %}{{ current.height }}p · {{ current.source_codec|upper }}{% if current.crf != none and current.crf is defined %} → AV1{% if current.encode_bit_depth %} · {{ current.encode_bit_depth }}-bit{% endif %}{% endif %} · {% endif %}{{ current.profile|profile_name }}{% if current.preset is defined %} · P{{ current.preset }}{% endif %}{% if current.max_video_kbps and current.stage in ("search", "encode") %} · SVT cap {{ current.max_video_kbps }} kbps{% endif %}</p>
@@ -157,7 +176,7 @@
     <b>Attempt {{ search.attempt }} · {{ search.phase }}{% if search.sample %} sample {{ search.sample }} of {{ search.total }}{% endif %}{% if search.crf is number %} · CRF {{ search.crf }}{% endif %}</b>
     <span class="end">{{ elapsed|duration }} active</span>
   </div>
-  <progress {% if search.total %}max="{{ search.total }}" value="{{ search.completed }}"{% endif %} aria-label="Samples scored for this CRF"></progress>
+  {{ meter() }}
   <div class="stats">
     {{ live_sizes(current, true) }}
     {{ metric('VMAF target',search.target) }}
@@ -175,7 +194,7 @@
     {% if percent != none %}<b>{{ percent }}%</b>{% if current.encode_fps and control != 'suspended' %}<span>· {{ current.encode_fps }} fps</span>{% endif %}{% endif %}
     <span class="end">{{ elapsed|duration }} active{% if eta != none and control != 'suspended' %} · ~{{ eta|duration }} left{% endif %}</span>
   </div>
-  <progress max="100" {% if percent != none %}value="{{ percent }}"{% endif %} aria-label="Current stage"></progress>
+  {{ meter() }}
   <div class="stats">
     {{ live_sizes(current) }}
     {{ metric('Sample VMAF',current.sample_vmaf|round(2) if current.sample_vmaf else 'N/A') }}
@@ -211,13 +230,8 @@
 {% if view in ('overview', 'queue') and (pager.total or (view == 'queue' and active_trace)) %}
 <div class="list">
 {% if view == 'queue' and active_trace %}
-  <button class="row active-job" data-job="{{ active_trace }}" aria-expanded="{{ 'true' if inspecting_live else 'false' }}">
-    <span class="position">{{ icon('pulse') }}</span>
-    <span class="info">
-      {{ active_summary() }}
-      {% if percent != none %}<progress max="100" value="{{ percent }}" aria-label="Current stage"></progress>
-      {% elif search and search.total %}<progress max="{{ search.total }}" value="{{ search.completed }}" aria-label="Samples scored for this CRF"></progress>{% endif %}
-    </span>
+  <button class="row active-job" data-stage="{{ stage }}" data-job="{{ active_trace }}" aria-expanded="{{ 'true' if inspecting_live else 'false' }}">
+    <span class="info">{{ active_summary() }}</span>
     <span class="long">{{ 'Hide log' if inspecting_live else 'View log' }}</span>{{ icon('chev') }}
   </button>
   {% if inspecting_live %}
@@ -272,7 +286,7 @@
 {% for j in jobs %}
   <button class="row" data-job="{{ j.trace_id }}">
     <span class="info"><span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}<small>{{ j.timestamp|localtime }}</small></span>
-    <span class="tag {{ j.label }}">{{ j.label }}</span>
+    {{ outcome(j.label) }}
     <span class="duration">{{ j.elapsed_seconds|duration }}</span>
     <span class="saving">{% if j.saved_bytes is number %}{{ j.saved_bytes|abs|size }} {{ 'less' if j.saved_bytes >= 0 else 'more' }}{% else %}N/A{% endif %}</span>
     {{ icon('chev') }}
@@ -295,14 +309,14 @@
       {{ controls() }}
       <div id="jobs"><div class="job-rows">
       {% if current %}
-        <button data-job="{{ active_trace }}" {% if inspecting_live %}aria-current="true"{% endif %}>
+        <button data-stage="{{ stage }}" data-job="{{ active_trace }}" {% if inspecting_live %}aria-current="true"{% endif %}>
           {{ active_summary() }}
         </button>
       {% endif %}
       {% for j in jobs %}
         <button data-job="{{ j.trace_id }}" data-label="{{ j.label }}" {% if j == job %}aria-current="true"{% endif %}>
           <span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}
-          <small>{{ j.label }} · {{ j.elapsed_seconds|duration }} · {{ j.timestamp|localtime('%m-%d %H:%M') }}</small>
+          <small class="job-meta">{{ outcome(j.label) }}<span>{{ j.elapsed_seconds|duration }}</span><time>{{ j.timestamp|localtime('%m-%d %H:%M') }}</time></small>
         </button>
       {% endfor %}
       {% if not jobs and not current %}

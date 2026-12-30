@@ -113,7 +113,7 @@ def build(rows, job, masked):
             add("Testing a downscale", f"{width} × {height}" if width and height else None)
         elif kind == "search":
             target = row.get("target_vmaf")
-            search = add(f"VMAF target {target}" if target else "Searching for a CRF")
+            search = add(f"VMAF target {target}" if target else "Searching for a CRF", tone="search")
             search["trials"] = []
             if estimate := estimates.get(target):
                 describe_estimate(search, estimate, result)
@@ -152,6 +152,7 @@ def build(rows, job, masked):
                     f"Estimated time {duration(row['predicted_encode_seconds'])}"
                     if row.get("predicted_encode_seconds")
                     else None,
+                    tone="encode",
                 )
             else:
                 reason = row.get("reason")
@@ -160,7 +161,7 @@ def build(rows, job, masked):
                     "no CRF met quality and size constraints": "No CRF met the quality and size limits",
                     "insufficient whole-file savings": "Estimated savings were too low",
                 }.get(reason, None if masked else reason)
-                add("Passthrough", explanation)
+                add("Passthrough", explanation, tone="Passthrough")
         elif kind == "suspended":
             add("Paused")
         elif kind == "pause_ended":
@@ -180,6 +181,7 @@ def build(rows, job, masked):
                 "Validation passed",
                 "Decode verified" if row.get("decode_checked") else None,
                 "Metadata cleaned" if row.get("metadata_checked") else None,
+                tone="validation",
             )
         elif kind == "done":
             saved = row.get("saved_bytes")
@@ -189,7 +191,7 @@ def build(rows, job, masked):
             add(
                 "Saved output" if not row.get("recovered") else "Recovered output",
                 *parts,
-                tone="success",
+                tone=result.get("label", "Encoded"),
             )
         elif kind in ("review", "failed", "interrupted"):
             retry = row.get("retry_after_seconds")
@@ -203,7 +205,7 @@ def build(rows, job, masked):
                 }[kind],
                 None if masked or kind == "interrupted" else summary,
                 f"Retry in {duration(retry)}" if retry else None,
-                tone="warning",
+                tone=kind.capitalize(),
             )
         elif row.get("level") in ("WARNING", "ERROR") and kind not in (
             "search_wait",

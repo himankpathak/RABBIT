@@ -39,7 +39,7 @@ OUTCOMES = (
     "Encoded",
     "Passthrough",
     "Review",
-    "Encoded",
+    "Interrupted",
     "Failed",
     "Encoded",
     "Passthrough",
@@ -114,6 +114,7 @@ def dataset():
             "Encoded": "Sample quality passed and estimated savings exceeded 20%.",
             "Passthrough": "The video was already in AV1.",
             "Review": "HDR input needs review. The original stays in the library.",
+            "Interrupted": "Stopped and requeued during the CRF search.",
             "Failed": "FFprobe could not read the container after three attempts.",
         }[label]
         if encoded:
@@ -131,6 +132,9 @@ def dataset():
                 ("validation", rng.randint(5, 120)),
             ]
             output = size - rng.randint(-10000, 850000)
+        elif label == "Interrupted":
+            parts = [("probe", 2), ("search", rng.randint(30, 300))]
+            output = None
         else:
             parts = [("probe", rng.randint(1, 12))]
             output = None

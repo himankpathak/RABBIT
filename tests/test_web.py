@@ -144,7 +144,6 @@ class DashboardTests(unittest.TestCase):
         (self.root / "encoder-2026-01-02.jsonl").write_text(json.dumps(entry))
         self.assertIn("2026-01-01 · 18:03 PST", self.panel("live=1"))
         history = self.panel("view=history&live=1")
-        self.assertIn('class="tag Passthrough">Passthrough', history)
         self.assertIn("01-01 18:03", history)
         self.assertIn("2026-01-01 · 18:03 PST", history)
         logs = self.panel("view=logs&live=1")
@@ -354,13 +353,18 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("No matching jobs", self.panel(f"view=history&q={path}"))
         self.assertEqual(history.count("data-label="), 10)
         self.assertNotIn("demo-S01E10-199", history)
-        for label, count in (("Encoded", 140), ("Passthrough", 30), ("Review", 20), ("Failed", 10)):
+        for label, count in (
+            ("Encoded", 130), ("Passthrough", 30), ("Review", 20), ("Failed", 10), ("Interrupted", 10)
+        ):
             filtered = self.panel(f"view=history&live=1&outcome={label}")
             self.assertIn(f"1–10 of {count}", filtered)
             self.assertEqual(filtered.count(f'data-label="{label}"'), 10)
         passthrough = self.panel("view=history&outcome=Passthrough")
         self.assertIn("<option>Passthrough</option>", passthrough)
-        self.assertIn("<span>Passthrough <b>", passthrough)
+        self.assertIn("Passthrough <b>", passthrough)
+        interrupted = self.panel("view=history&outcome=Interrupted")
+        self.assertIn("Stopped and requeued", interrupted)
+        self.assertNotIn("Saved output", interrupted)
         self.assertNotIn("Copied", passthrough)
         last = self.panel("view=history&live=1&page=20")
         self.assertIn("191–200 of 200", last)
@@ -451,7 +455,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("No matching jobs", self.panel("view=history&q=rainforest"))
         label = web.video_label("demo-S01E10-199")
         self.assertIn(label, self.panel(f"view=history&q={label}"))
-        self.assertIn("1–10 of 140", self.panel("view=history&outcome=Encoded"))
+        self.assertIn("1–10 of 130", self.panel("view=history&outcome=Encoded"))
         self.assertIn("Rainforest", self.panel("view=history&live=1&page=20"))
 
     def test_older_job_keeps_decisions_after_technical_log_rolls_over(self):
