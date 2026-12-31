@@ -171,7 +171,7 @@ def recover(db, output, tmp, watch=None):
 
 
 def check_video_bitrate(path, output, limit, metrics, *, average_limit=0):
-    """Enforce the average independently of SVT's optional capped CRF mode."""
+    """Measure the final video average and report overshoots without discarding the encode."""
     video = next(stream for stream in output["streams"] if stream["codec_type"] == "video")
     rate = media.stream_rate(video, allow_tags=False)
     method = "stream"
@@ -190,7 +190,20 @@ def check_video_bitrate(path, output, limit, metrics, *, average_limit=0):
             )
             return
     metrics.update(output_video_kbps=rate / 1000, output_bitrate_source=method)
-    if predicted := metrics.get("predicted_video_kbps"):
+    predicted = metrics.get("predicted_video_kbps")
+    if average_limit and rate > average_limit * 1000:
+        event(
+            "bitrate_warning",
+            "Video averaged %s kbps, above the search limit of %d kbps",
+            round(rate / 1000, 4),
+            average_limit,
+            level=logging.WARNING,
+            predicted_video_kbps=predicted,
+            output_video_kbps=rate / 1000,
+            output_bitrate_source=method,
+            max_average_video_kbps=average_limit,
+        )
+    elif predicted:
         event(
             "bitrate_check",
             "AV1 video %.1f kbps estimated, %.1f kbps measured (%s)",
@@ -198,10 +211,6 @@ def check_video_bitrate(path, output, limit, metrics, *, average_limit=0):
             predicted_video_kbps=predicted,
             output_video_kbps=rate / 1000,
             output_bitrate_source=method,
-        )
-    if average_limit and rate > average_limit * 1000:
-        raise media.Review(
-            f"Encoded video averaged {rate / 1000:.1f} kbps, above the {average_limit} kbps limit."
         )
     if limit and rate > limit * 1000:
         event(

@@ -221,7 +221,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Average 2501.4 kbps", html)
         self.assertIn("Estimated 2460 kbps", html)
         self.assertIn("SVT cap 2500 kbps", html)
-        self.assertNotIn("Average limit", html)
+        self.assertNotIn("Search limit", html)
         self.assertNotIn("dry.mkv", html)
 
     def test_average_limit_review_shows_estimate_without_claiming_an_output(self):
@@ -240,7 +240,7 @@ class DashboardTests(unittest.TestCase):
         (self.root / "encoder-2026-01-02.jsonl").write_text(json.dumps(job))
         for live in (0, 1):
             html = self.panel(f"view=history&live={live}")
-            self.assertIn("Average limit 8000 kbps", html)
+            self.assertIn("Search limit 8000 kbps", html)
             self.assertIn("Estimated 8123 kbps", html)
             self.assertNotIn("SVT cap", html)
             self.assertNotIn("Average 8123 kbps", html)

@@ -22,7 +22,7 @@
   </div>
   {% if job.predicted_video_kbps is number and job.action != 'copy' %}
   <p class="sub">Estimated {{ job.predicted_video_kbps|round(1) }} kbps video
-    {% if job.max_average_video_kbps %} · Average limit {{ job.max_average_video_kbps }} kbps{% endif %}
+    {% if job.max_average_video_kbps %} · Search limit {{ job.max_average_video_kbps }} kbps{% endif %}
     {% if job.max_video_kbps %} · SVT cap {{ job.max_video_kbps }} kbps{% endif %}</p>
   {% endif %}
   {% if job.paused_seconds %}<small>Total time includes {{ job.paused_seconds|duration }} paused.</small>{% endif %}

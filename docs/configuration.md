@@ -171,7 +171,7 @@ Use a descending list of scores below the baseline. Half points such as `96.5` w
 
 If no target meets the quality, sample size and savings requirements, RABBIT uses **Passthrough**. If at least one result meets those requirements but all such results exceed the bitrate limit, the job goes to **Review**. Passthrough preserves the source bitrate and can exceed the limit.
 
-Before publishing an encode, RABBIT checks the video stream bitrate reported by FFprobe. If that field is missing, it sums the primary video packet sizes and divides by the video duration. It ignores copied bitrate tags for this check. An unmeasurable or excessive average goes to **Review** without a second full encode. Check History for the estimate and measured average, and Logs for the search attempts.
+Before publishing an encode, RABBIT checks the video stream bitrate reported by FFprobe. If that field is missing, it sums the primary video packet sizes and divides by the video duration. It ignores copied bitrate tags for this check. If the measured average exceeds the search limit, RABBIT saves the validated output as **Encoded** and shows a warning in History. If RABBIT cannot measure the average with the limit enabled, the job still goes to **Review**.
 
 The average limit lets individual scenes use more bits. Set `max_average_video_kbps = 0` to turn it off. The separate `max_video_kbps` passes [SVT's capped CRF option](https://github.com/AOMediaCodec/SVT-AV1/blob/main/Docs/Parameters.md) (`mbr`) to the sample and final encodes. It can reduce quality in demanding scenes and can overshoot. On its own it only triggers a warning if the final average exceeds the cap.
 

@@ -462,18 +462,17 @@ class Decisions(unittest.TestCase):
         self.assertEqual(metrics["output_video_kbps"], 8000)
         del self.video["bit_rate"]
         self.video["tags"] = {"BPS": "1000000"}  # copied input tag cannot verify the output
-        with (
-            patch("rabbit.media.packet_bytes", return_value=10_000_001),
-            self.assertRaises(media.Review),
-        ):
-            worker.check_video_bitrate(None, self.info, 0, {}, average_limit=8000)
+        with patch("rabbit.media.packet_bytes", return_value=10_000_001):
+            worker.check_video_bitrate(None, self.info, 0, metrics, average_limit=8000)
+        self.assertGreater(metrics["output_video_kbps"], 8000)
+        self.assertEqual(metrics["output_bitrate_source"], "packets")
         with (
             patch("rabbit.media.packet_bytes", side_effect=RuntimeError),
             self.assertRaisesRegex(media.Review, "Cannot verify"),
         ):
             worker.check_video_bitrate(None, self.info, 0, {}, average_limit=8000)
 
-    def test_over_budget_encode_is_never_published(self):
+    def test_validated_encode_above_search_limit_is_published_with_warning(self):
         self.configure_average()
         with tempfile.TemporaryDirectory() as d, worker.lock_staging(Path(d)):
             original, output = Path(d) / "original.mkv", Path(d) / "result.mp4"
@@ -487,11 +486,15 @@ class Decisions(unittest.TestCase):
                     side_effect=lambda src, dest, *a, **kw: dest.write_bytes(b"small"),
                 ),
                 patch("rabbit.media.validate", return_value=self.info),
-                self.assertRaisesRegex(media.Review, "above the 8000"),
+                self.assertLogs("encoder", "WARNING") as log,
             ):
-                worker.process(original, output, worker.stamp(original), self.cfg, Path(d), False)
-            self.assertTrue(original.exists())
-            self.assertFalse(output.exists())
+                metrics = {}
+                worker.process(original, output, worker.stamp(original), self.cfg, Path(d), False, metrics)
+            self.assertEqual(metrics["output_video_kbps"], 16000)
+            self.assertEqual(metrics["action"], "encode")
+            self.assertIn("bitrate_warning", [row.event for row in log.records])
+            self.assertEqual(original.read_bytes(), b"placeholder")
+            self.assertEqual(output.read_bytes(), b"small")
             self.assertFalse((output.parent / ".encoder-staging/pending.mp4").exists())
 
     def test_exclusive_staging(self):

@@ -149,7 +149,7 @@ sys.exit(1)
                 for live in (0, 1):
                     response = client.get(f"/panel?live={live}")
                     html = response.get_data(as_text=True)
-                    self.assertIn("Video average limit 8000 kbps", html)
+                    self.assertIn("Search limit 8000 kbps", html)
                     self.assertIn("12800 kbps video", html)
                     self.assertIn("115.0 MB", html)
                     self.assertIn("7200 kbps video", html)

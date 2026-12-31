@@ -59,7 +59,7 @@ sample_duration = "15s"     # Set the length of each sample. Longer samples take
 max_encoded_percent = 100   # Limit sample size as a % of the source. Use 95 to require 5% savings.
 min_savings = 20            # Require this % savings on the whole file, both predicted and actual (0–100).
 max_video_kbps = 0          # SVT capped CRF (mbr). Can overshoot. 0 disables encoder rate limiting.
-max_average_video_kbps = 10000 # Check predicted and final AV1 video averages. 0 disables the check.
+max_average_video_kbps = 10000 # Limit estimates during CRF search. A higher final average only warns. 0 disables the limit.
 baseline_vmaf = 97          # Target this mean VMAF score on the first search.
 # With an average bitrate limit, retry in order if quality, size, savings or bitrate fails.
 bitrate_vmaf_targets = [96, 95] # Use [] to try only the baseline.

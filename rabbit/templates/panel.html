@@ -163,7 +163,7 @@
       {{ paths(current) }}
       <p class="sub">{% if current.duration_seconds %}{{ current.duration_seconds|duration }} · {% endif %}{% if current.height %}{{ current.height }}p · {{ current.source_codec|upper }}{% if current.crf != none and current.crf is defined %} → AV1{% if current.encode_bit_depth %} · {{ current.encode_bit_depth }}-bit{% endif %}{% endif %} · {% endif %}{{ current.profile|profile_name }}{% if current.preset is defined %} · P{{ current.preset }}{% endif %}{% if current.max_video_kbps and current.stage in ("search", "encode") %} · SVT cap {{ current.max_video_kbps }} kbps{% endif %}</p>
       {% if current.max_average_video_kbps and current.action != 'copy' and current.stage in ('search','encode','validation') %}
-      <p class="sub">Video average limit {{ current.max_average_video_kbps }} kbps</p>
+      <p class="sub">Search limit {{ current.max_average_video_kbps }} kbps</p>
       {% endif %}
     </div>
     <button class="btn" data-size="sm" data-variant="outline" data-view="queue" data-job="{{ active_trace }}" aria-label="View active job log">{{ icon('logs') }}<span class="long">View log</span></button>

@@ -167,14 +167,18 @@ def build(rows, job, masked):
         elif kind == "pause_ended":
             add("Resumed", f"Paused for {duration(row.get('paused_seconds'))}")
         elif (
-            kind == "bitrate_check"
+            kind in ("bitrate_check", "bitrate_warning")
             and row.get("predicted_video_kbps")
             and row.get("output_video_kbps")
         ):
+            limit = row.get("max_average_video_kbps") if kind == "bitrate_warning" else None
             add(
-                "Video bitrate checked",
+                "Video bitrate above search limit" if limit else "Video bitrate checked",
                 f"{row['predicted_video_kbps']:,.0f} kbps estimated",
-                f"{row['output_video_kbps']:,.0f} kbps measured",
+                f"{round(row['output_video_kbps'], 4):,} kbps measured" if limit
+                else f"{row['output_video_kbps']:,.0f} kbps measured",
+                f"{limit:,} kbps limit" if limit else None,
+                tone="warning" if limit else "",
             )
         elif kind == "published":
             add(
