@@ -83,6 +83,7 @@ function queueControls() {
   }
 
   function closeMenu() {
+    if (!menu.hidden) queueMicrotask(flushRefresh)
     menu.hidden = true
     if (trigger?.getAttribute('aria-controls') === menu.id) trigger.removeAttribute('aria-expanded')
     trigger = null
@@ -231,6 +232,7 @@ function queueControls() {
   }
 
   function endDrag() {
+    if (dragging) queueMicrotask(flushRefresh)
     dragging = null
     markDrop(null)
     for (const row of panel.querySelectorAll('.dragging')) row.classList.remove('dragging')
@@ -291,7 +293,7 @@ function queueControls() {
 const queueOrder = queueControls()
 let changingQueue = false
 let masked = true
-function privacy(hide) {
+function privacy(hide, initial = false) {
   const page = document.querySelector('.history.inspecting') ? null : $('page')?.value
   masked = hide
   closeImport()
@@ -308,7 +310,7 @@ function privacy(hide) {
   $('status').textContent = $('notice').textContent = ''
   $('status').className = ''
   toggle('privacy', masked, masked ? 'hidden' : 'eye', masked ? 'Show filenames' : 'Hide filenames')
-  load(view, selectedJob, false, page)
+  if (!initial) load(view, selectedJob, false, page)
 }
 $('privacy').onclick = () => {
   save('masked', String(!masked))
@@ -319,7 +321,10 @@ window.addEventListener('storage', e => {
   if (e.key === 'encoder.theme') theme(e.newValue === 'dark')
 })
 window.addEventListener('pageshow', e => {
-  if (e.persisted) privacy(preference('masked', 'true') !== 'false')
+  if (e.persisted) {
+    privacy(preference('masked', 'true') !== 'false', true)
+    connectUpdates()
+  }
 })
 
 async function dashboardFetch(url, options) {
@@ -332,6 +337,7 @@ async function dashboardFetch(url, options) {
 }
 
 async function load(page, job, refresh = false, pageNumber) {
+  needsRefresh = false
   clearTimeout(searchTimer)
   const requestId = ++generation
   pending?.abort()
@@ -351,17 +357,16 @@ async function load(page, job, refresh = false, pageNumber) {
     const result = await dashboardFetch('/panel?' + params, {signal: pending.signal, cache: 'no-store'})
     if (!result.ok) throw new Error()
     const html = await result.text()
-    if (requestId !== generation || (refresh && (queueOrder.busy() || document.querySelector('dialog[open]')))) return
+    if (requestId !== generation) return
+    if (refresh && (queueOrder.busy() || document.querySelector('dialog[open]'))) {
+      needsRefresh = true
+      return
+    }
     $('notice').textContent = ''
     const fragment = document.createElement('template')
     fragment.innerHTML = html
     if (page === 'queue') queueOrder.render(fragment.content)
     const status = fragment.content.firstElementChild.dataset
-    if (status.refresh !== document.body.dataset.refresh) {
-      document.body.dataset.refresh = status.refresh
-      clearInterval(refreshTimer)
-      refreshTimer = setInterval(refreshDashboard, Number(status.refresh) * 1000)
-    }
     $('status').textContent = status.status
     $('status').className = status.online === '1' ? 'online' : 'online off'
     if (refresh) {
@@ -430,7 +435,10 @@ async function load(page, job, refresh = false, pageNumber) {
     $('status').textContent = 'Disconnected'
     $('status').className = 'online off'
   } finally {
-    if (requestId === generation) pending = null
+    if (requestId === generation) {
+      pending = null
+      flushRefresh()
+    }
   }
 }
 
@@ -525,6 +533,7 @@ async function updateDashboard(url, data) {
     if (requestId === generation) $('notice').textContent = error.message
   } finally {
     changingQueue = false
+    flushRefresh()
   }
 }
 
@@ -998,11 +1007,38 @@ importer.oncancel = e => {
   if (!$('import-close').disabled) closeImport()
 }
 
+let updates, needsRefresh = false
+
 function refreshDashboard() {
-  if (changingQueue || pending || queueOrder.busy() || document.querySelector('dialog[open]') || document.hidden) return
+  needsRefresh = true
+  flushRefresh()
+}
+
+function flushRefresh() {
+  if (!needsRefresh || changingQueue || pending || queueOrder.busy() || document.querySelector('dialog[open]') || document.hidden) return
   const page = view === 'history' || view === 'queue' ? $('page')?.value || 1 : null
   load(view, selectedJob, true, page)
 }
 
-let refreshTimer = setInterval(refreshDashboard, Number(document.body.dataset.refresh) * 1000)
-privacy(preference('masked', 'true') !== 'false')
+function disconnectUpdates() {
+  updates?.close()
+  updates = null
+}
+
+function connectUpdates() {
+  if (document.hidden || updates) return
+  updates = new EventSource('/events')
+  updates.onmessage = refreshDashboard
+  updates.onerror = () => {
+    $('status').textContent = 'Disconnected'
+    $('status').className = 'online off'
+    // EventSource hides HTTP errors. A regular request handles expired sessions.
+    if (updates.readyState === EventSource.CLOSED) refreshDashboard()
+  }
+}
+
+document.addEventListener('close', flushRefresh, true)
+window.addEventListener('pagehide', disconnectUpdates)
+document.addEventListener('visibilitychange', () => document.hidden ? disconnectUpdates() : connectUpdates())
+privacy(preference('masked', 'true') !== 'false', true)
+connectUpdates()

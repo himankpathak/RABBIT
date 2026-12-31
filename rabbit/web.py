@@ -1,5 +1,6 @@
 """Private LAN dashboard served by Granian."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -7,6 +8,7 @@ import logging
 import os
 import random
 import secrets
+import signal
 import sqlite3
 import threading
 import time
@@ -20,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
@@ -74,7 +77,6 @@ def current_settings():
 def request_settings(request: Request):
     request.state.settings = current_settings()
     options = request.state.settings["dashboard"]
-    request.state.refresh = max(1, options["refresh_seconds"])
     request.state.page_size = max(1, min(100, options["page_size"]))
 
 
@@ -343,15 +345,62 @@ def log_paths():
     return sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True)
 
 
-def live_data(request, view):
+def worker_status(interval):
     try:
         status = json.loads((DASH / "status.json").read_text())
     except FileNotFoundError, ValueError:
         status = {}
-    online = time.time() - status.get("updated", 0) < max(
-        15, status.get("interval", request.state.refresh) * 4
-    )
+    online = time.time() - status.get("updated", 0) < max(15, status.get("interval", interval) * 4)
     current = status.get("current") if online else None
+    # Elapsed time still advances during long VMAF trials with no new samples.
+    tick = status.get("updated") if current and not current.get("suspended_at") else None
+    return online, current, tick
+
+
+def file_stamp(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def dashboard_revision():
+    interval = max(1, current_settings()["dashboard"]["refresh_seconds"])
+    online, current, tick = worker_status(interval)
+    today = datetime.now(UTC).date()
+    revision = (
+        online,
+        current,
+        tick,
+        file_stamp(DASH / "queue.sqlite3"),
+        file_stamp(DASH / "queue.sqlite3-wal"),
+        file_stamp(DASH / "history-deletions.json"),
+        file_stamp(LOGS),
+        file_stamp(LOGS / f"encoder-{today}.jsonl"),
+        _changes.revision,
+    )
+    return interval, revision
+
+
+@routes.get("/events", response_class=EventSourceResponse)
+async def updates(request: Request):
+    stopping = request.app.state.stopping
+    previous = None
+    while not stopping.is_set():
+        interval, revision = await asyncio.to_thread(dashboard_revision)
+        if revision != previous:
+            # The first event also catches up after a disconnect. Only /panel sends job data.
+            yield ServerSentEvent(raw_data="changed")
+            previous = revision
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=interval)
+        except TimeoutError:
+            pass
+
+
+def live_data(request, view):
+    online, current, _ = worker_status(request.state.settings["dashboard"]["refresh_seconds"])
     paths = log_paths() if view in ("logs", "history", "detail") else []
     jobs = summaries(paths) if view in ("history", "detail") else []
     return online, current, jobs, paths
@@ -558,7 +607,6 @@ def home(request: Request):
         request,
         "index.html",
         {
-            "refresh": request.state.refresh,
             "default_output": library.default_output(request.state.settings["watch"]),
             "demo": "RABBIT_DEMO_DIR" in os.environ,
             "profiles": request.state.settings["profiles"],
@@ -689,7 +737,6 @@ def panel(request: Request):
         "panel.html",
         {
             "view": view,
-            "refresh": request.state.refresh,
             "default_output": library.default_output(request.state.settings["watch"]),
             "demo": "RABBIT_DEMO_DIR" in os.environ,
             "timezone": TIMEZONE.key,
@@ -901,6 +948,7 @@ routes.include_router(dashboard)
 
 def create_app():
     app = FastAPI(openapi_url=None)
+    app.state.stopping = asyncio.Event()
     app.mount("/static", StaticFiles(directory=ROOT / "static"))
     app.include_router(routes)
     # One web worker. Restarting it expires all sign-ins.
@@ -919,21 +967,26 @@ def create_app():
 app = create_app()
 
 
-def serve(target, address, *, factory=False):
-    from granian import Granian
+async def serve(application, address):
     from granian.constants import Interfaces
+    from granian.server.embed import Server
 
-    Granian(
-        target,
-        interface=Interfaces.ASGI,
-        websockets=False,
-        address=address,
-        port=8080,
-        factory=factory,
-    ).serve()
+    server = Server(
+        application, interface=Interfaces.ASGI, websockets=False, address=address, port=8080
+    )
+
+    def stop():
+        # End open event streams before Granian waits for in-flight requests.
+        application.state.stopping.set()
+        server.stop()
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop)
+    await server.serve()
 
 
 if __name__ == "__main__":
     if not PASSWORD:
         raise SystemExit("Set WEB_PASSWORD before starting the dashboard.")
-    serve("rabbit.web:app", "0.0.0.0")
+    asyncio.run(serve(app, "0.0.0.0"))

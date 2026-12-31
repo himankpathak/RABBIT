@@ -1,5 +1,6 @@
 """Run a large isolated dashboard with uv run -m tests.demo. Login is demo / demo."""
 
+import asyncio
 import json
 import os
 import random
@@ -348,7 +349,7 @@ def simulate(active, state):
 
 
 def create_app():
-    """Initialize the disposable dashboard inside Granian's ASGI process."""
+    """Initialize the disposable dashboard with isolated state."""
     state = Path(os.environ["RABBIT_DEMO_DIR"])
     web.STATE = state
     web.config["watch"].update(
@@ -375,7 +376,7 @@ def main():
         db.close()
         threading.Thread(target=simulate, args=(active, state), daemon=True).start()
         try:
-            web.serve("tests.demo:create_app", "127.0.0.1", factory=True)
+            asyncio.run(web.serve(create_app(), "127.0.0.1"))
         finally:
             stop.set()
 

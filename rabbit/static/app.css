@@ -36,7 +36,7 @@ nav a{display:flex;align-items:center;text-decoration:none;border-radius:0;borde
 nav a:hover,nav a[aria-current]{border-color:var(--mark);color:var(--ink)}
 .online{gap:8px;font-size:12px;color:var(--dim);white-space:nowrap}
 .online:before{content:"";border-radius:50%;width:7px;height:7px;background:#099572;box-shadow:0 0 0 4px #e6f6f0}
-body[data-refresh]{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+body.dashboard{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 main.wrap{display:flex;flex-direction:column;flex:1;min-height:0;width:100%;margin-block:0;padding-block:22px}
 #panel{flex:1;min-height:0}
 #panel>div{height:100%}

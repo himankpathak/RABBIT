@@ -47,7 +47,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_login_and_empty_masked_views(self):
         guest = TestClient(web.app, follow_redirects=False)
-        for url in ("/panel?live=1", "/settings"):
+        for url in ("/panel?live=1", "/settings", "/events"):
             self.assertEqual(guest.get(url).status_code, 401)
         for url in ("/destination", "/control", "/settings", "/logout"):
             self.assertEqual(guest.post(url).status_code, 401)
@@ -60,6 +60,26 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("Sample data", self.panel())
         self.assertNotIn("Filenames hidden", self.panel())
         self.assertEqual(self.client.post("/destination", json={}).status_code, 403)
+
+    def test_live_updates_ignore_idle_heartbeats_but_detect_stalls_and_queue_edits(self):
+        self.enterContext(patch.object(web, "STATE", self.root))
+        status = self.dash / "status.json"
+        clock = self.enterContext(patch.object(web, "time"))
+        clock.time.return_value = 102
+        with closing(monitor.open_queue(self.root)) as queue:
+            status.write_text(json.dumps({"updated": 100, "interval": 2, "current": {}}))
+            idle = web.dashboard_revision()
+            status.write_text(json.dumps({"updated": 102, "interval": 2, "current": {}}))
+            self.assertEqual(web.dashboard_revision(), idle)
+
+            monitor.sync(queue, [("id", "sample.mp4", "live", 42, "sample.mp4", 0)])
+            queued = web.dashboard_revision()
+            self.assertNotEqual(queued, idle)
+            self.assertIn("sample.mp4", self.panel("view=queue&live=1"))
+
+            clock.time.return_value = 118
+            self.assertNotEqual(web.dashboard_revision(), queued)
+            self.assertIn("No heartbeat", self.panel())
 
     def test_dashboard_pages_can_be_opened_directly(self):
         for path in ("/", "/queue", "/history", "/logs"):

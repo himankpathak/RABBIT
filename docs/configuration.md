@@ -6,7 +6,9 @@ RABBIT creates [a starter file](../config.local.example.toml) in the state folde
 2. Edit the text or choose **Open file** to load your own TOML file (UTF-8, up to 16 KiB). **Download** saves a copy of the text in the editor.
 3. Choose **Save settings**. RABBIT checks the file and replaces your overrides. It keeps the previous version in `config.local.toml.bak`.
 
-The dashboard updates on its next refresh. The worker reads changes between jobs, including retries. A running or paused job keeps its settings through validation. Files already in the queue use the new defaults when they start. Profiles you chose during import or in **Edit job** still take priority.
+The dashboard picks up saved settings automatically. The worker reads changes between jobs, including retries. A running or paused job keeps its settings through validation. Files already in the queue use the new defaults when they start. Profiles you chose during import or in **Edit job** still take priority.
+
+Under `[dashboard]`, `refresh_seconds` sets how often the worker reports progress and the web server checks for changes. The default is two seconds. Each visible tab listens for server-sent events on `/events` and refreshes when something changes. If you use a reverse proxy, allow streaming without buffering on that path.
 
 You can also edit the file directly in the folder you mounted at `/state` (`STATE_PATH` in Compose). Replace the whole file in one step to avoid loading a partial edit. If validation fails, RABBIT logs the error and keeps the last valid settings. Set mount points in Docker. In the dashboard you can choose folders inside those mounts.
 
