@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import random
 import secrets
@@ -11,24 +12,25 @@ import threading
 import time
 from collections import deque
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
+from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from flask import Flask, abort, g, redirect, render_template, request, session, url_for
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
+from starlette.middleware.sessions import SessionMiddleware
 
 from . import library, media, monitor, settings, timeline
 from .history import benchmark_summary, duration, size
 
-app = Flask(__name__)
-# RABBIT runs a single web worker. Restarting it expires all sign-ins.
-app.config.update(
-    MAX_CONTENT_LENGTH=16384,
-    SECRET_KEY=secrets.token_bytes(32),
-    SESSION_COOKIE_NAME="rabbit_session",
-    SESSION_COOKIE_SAMESITE="Lax",
-    PERMANENT_SESSION_LIFETIME=timedelta(days=7),
-)
+log = logging.getLogger(__name__)
+ROOT = Path(__file__).parent
+templates = Jinja2Templates(directory=ROOT / "templates")
 config = settings.load()
 watch = config["watch"]
 STATE = Path(watch["state_dir"]).resolve()
@@ -48,71 +50,102 @@ _settings_lock = threading.Lock()
 _changes = settings.LocalChanges()
 
 
-@app.before_request
-def require_login():
-    if request.endpoint == "static":
-        return
+async def require_login(request: Request):
     if not PASSWORD:
-        abort(503, "Set WEB_PASSWORD before starting the dashboard.")
-    if request.endpoint == "login" or session.get("user") == USERNAME:
+        raise HTTPException(503, "Set WEB_PASSWORD before starting the dashboard.")
+    if request.scope["endpoint"] is login or request.session.get("user") == USERNAME:
         return
-    if request.endpoint == "home":
-        return redirect(url_for("login", next=request.path))
-    abort(401)
+    if request.scope["endpoint"] is home:
+        raise HTTPException(302, headers={"Location": "/login?next=" + request.url.path})
+    raise HTTPException(401)
 
 
-@app.before_request
-def request_settings():
+routes = APIRouter(dependencies=[Depends(require_login)])
+
+
+def current_settings():
     global config
-    if request.endpoint in ("login", "logout", "static"):
-        return
     with _settings_lock:
         if "RABBIT_DEMO_DIR" not in os.environ:
             config = _changes.read(STATE, config) or config
-        g.settings = config
-    dashboard = g.settings["dashboard"]
-    g.refresh = max(1, dashboard["refresh_seconds"])
-    g.page_size = max(1, min(100, dashboard.get("page_size", 10)))
+        return config
 
 
-def valid_form():
-    token = session.get("csrf")
-    return token and hmac.compare_digest(token.encode(), request.form.get("csrf", "").encode())
+def request_settings(request: Request):
+    request.state.settings = current_settings()
+    options = request.state.settings["dashboard"]
+    request.state.refresh = max(1, options["refresh_seconds"])
+    request.state.page_size = max(1, min(100, options["page_size"]))
 
 
-@app.route("/login", methods=["GET", "POST"])
-def login():
-    target = request.args.get("next")
+dashboard = APIRouter(dependencies=[Depends(request_settings)])
+
+
+async def read_body(request: Request, limit=16384):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(413)
+        body.extend(chunk)
+    return bytes(body)
+
+
+def content_type(request):
+    return request.headers.get("content-type", "").partition(";")[0].strip().lower()
+
+
+async def form_fields(request: Request):
+    if request.method != "POST" or content_type(request) != "application/x-www-form-urlencoded":
+        return {}
+    body = await read_body(request)
+    return {key: values[0] for key, values in parse_qs(body.decode(errors="replace")).items()}
+
+
+def valid_form(request, form):
+    token = request.session.get("csrf")
+    return token and hmac.compare_digest(token.encode(), form.get("csrf", "").encode())
+
+
+@routes.get("/login")
+@routes.post("/login")
+def login(request: Request, form: Annotated[dict, Depends(form_fields)]):
+    session = request.session
+    target = request.query_params.get("next")
     if target not in ("/", "/queue", "/history", "/logs"):
         target = "/"
     if session.get("user") == USERNAME:
-        return redirect(target, 303)
+        return RedirectResponse(target, 303)
     error = None
     if request.method == "POST":
-        if not valid_form():
+        if not valid_form(request, form):
             error = "This form expired. Please sign in again."
-        elif request.form.get("username") == USERNAME and hmac.compare_digest(
-            request.form.get("password", "").encode(), PASSWORD
+        elif form.get("username") == USERNAME and hmac.compare_digest(
+            form.get("password", "").encode(), PASSWORD
         ):
             session.clear()
             session.update(user=USERNAME, csrf=secrets.token_urlsafe())
-            return redirect(target, 303)
+            return RedirectResponse(target, 303)
         else:
             error = "Incorrect username or password."
     session.setdefault("csrf", secrets.token_urlsafe())
-    return render_template("login.html", error=error), 401 if error else 200
+    return templates.TemplateResponse(
+        request,
+        "login.html",
+        {"error": error, "username": form.get("username", "")},
+        status_code=401 if error else 200,
+    )
 
 
-@app.post("/logout")
-def logout():
-    if not valid_form():
-        abort(403)
-    session.clear()
-    return redirect(url_for("login"), 303)
+@routes.post("/logout")
+def logout(request: Request, form: Annotated[dict, Depends(form_fields)]):
+    if not valid_form(request, form):
+        raise HTTPException(403)
+    request.session.clear()
+    return RedirectResponse("/login", 303)
 
 
-@app.after_request
-def private(response):
+async def private(request, call_next):
+    response = await call_next(request)
     response.headers.update(
         {
             "Cache-Control": "private, no-store",
@@ -123,7 +156,6 @@ def private(response):
     return response
 
 
-@app.template_filter("localtime")
 def localtime(value, fmt="%Y-%m-%d · %H:%M %Z"):
     """Convert stored UTC timestamps only for display, including older log entries."""
     if not isinstance(value, str):
@@ -137,20 +169,20 @@ def localtime(value, fmt="%Y-%m-%d · %H:%M %Z"):
     return when.astimezone(TIMEZONE).strftime(fmt)
 
 
-app.add_template_filter(duration)
-app.add_template_filter(size)
-app.add_template_filter(timeline.profile_name)
-app.add_template_filter(timeline.log_message)
+@pass_context
+def media_path(context, path):
+    return library.display_path(path, context["request"].state.settings["watch"])
 
 
-@app.template_filter("media_path")
-def media_path(path):
-    return library.display_path(path, g.settings["watch"])
-
-
-@app.template_filter("filename")
-def filename(path):
-    return Path(path).name
+templates.env.filters.update(
+    duration=duration,
+    size=size,
+    profile_name=timeline.profile_name,
+    log_message=timeline.log_message,
+    localtime=localtime,
+    media_path=media_path,
+    filename=lambda path: Path(path).name,
+)
 
 
 def records(path):
@@ -243,10 +275,14 @@ def events(paths, trace=None):
     return list(rows) if trace else list(rows)[-200:]
 
 
-def pagination(total, *, size, page=None):
+def pagination(request, total, *, size, page=None):
     pages = max(1, (total + size - 1) // size)
     if page is None:
-        page = pages if request.args.get("page") == "last" else request.args.get("page", 1, type=int)
+        value = request.query_params.get("page", "1")
+        try:
+            page = pages if value == "last" else int(value)
+        except ValueError:
+            page = 1
     page = max(1, min(pages, page))
     offset = (page - 1) * size
     return {
@@ -259,14 +295,14 @@ def pagination(total, *, size, page=None):
     }
 
 
-def queue_page(view, online, current):
-    size = g.page_size
+def queue_page(request, view, online, current):
+    size = request.state.page_size
     if view == "overview":
-        size = max(1, min(20, g.settings["dashboard"].get("overview_queue_size", 5)))
+        size = max(1, min(20, request.state.settings["dashboard"].get("overview_queue_size", 5)))
     page = 1 if view == "overview" else None
     database = DASH / "queue.sqlite3"
     if not online or not database.exists():
-        return [], pagination(0, size=size), None, current
+        return [], pagination(request, 0, size=size), None, current
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
@@ -277,13 +313,14 @@ def queue_page(view, online, current):
         )
         available = " FROM queue WHERE running=0 AND position>=0"
         total = db.execute("SELECT count(*)" + available).fetchone()[0]
-        pager = pagination(total, size=size, page=page)
+        pager = pagination(request, total, size=size, page=page)
         rows = db.execute(
             "SELECT *" + available + " ORDER BY position LIMIT ? OFFSET ?", (size, pager["offset"])
         ).fetchall()
         rows = [
-            dict(row, profile=library.default_profile(g.settings, row["name"]))
-            if row["added"] else row
+            dict(row, profile=library.default_profile(request.state.settings, row["name"]))
+            if row["added"]
+            else row
             for row in rows
         ]
         if control:
@@ -306,28 +343,33 @@ def log_paths():
     return sorted(LOGS.glob("encoder-????-??-??.jsonl"), reverse=True)
 
 
-def live_data(view):
+def live_data(request, view):
     try:
         status = json.loads((DASH / "status.json").read_text())
     except FileNotFoundError, ValueError:
         status = {}
-    online = time.time() - status.get("updated", 0) < max(15, status.get("interval", g.refresh) * 4)
+    online = time.time() - status.get("updated", 0) < max(
+        15, status.get("interval", request.state.refresh) * 4
+    )
     current = status.get("current") if online else None
     paths = log_paths() if view in ("logs", "history", "detail") else []
     jobs = summaries(paths) if view in ("history", "detail") else []
     return online, current, jobs, paths
 
 
-def history_page(jobs, current, selected, masked):
+def history_page(request, jobs, current, selected, masked):
     if current and any(job["trace_id"] == current["trace_id"] for job in jobs):
         current = None
-    query = request.args.get("q", "").strip().casefold()
-    outcome = request.args.get("outcome")
+    query = request.query_params.get("q", "").strip().casefold()
+    outcome = request.query_params.get("outcome")
 
     def display_name(job):
         if masked:
             return video_label(job.get("job_id") or job["trace_id"])
-        return f"{media_path(job['source'])} {media_path(job.get('destination')) or ''}"
+        watch = request.state.settings["watch"]
+        source = library.display_path(job["source"], watch)
+        destination = library.display_path(job.get("destination"), watch)
+        return f"{source} {destination or ''}"
 
     if query or outcome:
         jobs = [
@@ -342,9 +384,9 @@ def history_page(jobs, current, selected, masked):
     if selected:
         for index, job in enumerate(jobs):
             if job["trace_id"] == selected:
-                page = index // g.page_size + 1
+                page = index // request.state.page_size + 1
                 break
-    pager = pagination(len(jobs), size=g.page_size, page=page)
+    pager = pagination(request, len(jobs), size=request.state.page_size, page=page)
     jobs = jobs[pager["offset"] : pager["last"]]
     if page is None:
         prefer_live = not selected and pager["page"] == 1
@@ -507,62 +549,75 @@ def masked_event(row, job_ids):
     return safe
 
 
-@app.get("/logs")
-@app.get("/history")
-@app.get("/queue")
-@app.get("/")
-def home():
-    return render_template(
+@dashboard.get("/logs")
+@dashboard.get("/history")
+@dashboard.get("/queue")
+@dashboard.get("/")
+def home(request: Request):
+    return templates.TemplateResponse(
+        request,
         "index.html",
-        refresh=g.refresh,
-        default_output=library.default_output(g.settings["watch"]),
-        demo="RABBIT_DEMO_DIR" in os.environ,
-        profiles=g.settings["profiles"],
+        {
+            "refresh": request.state.refresh,
+            "default_output": library.default_output(request.state.settings["watch"]),
+            "demo": "RABBIT_DEMO_DIR" in os.environ,
+            "profiles": request.state.settings["profiles"],
+        },
     )
 
 
-@app.route("/settings", methods=["GET", "POST"])
-def local_settings():
-    global config
+async def settings_body(request: Request):
     if request.headers.get("X-Encoder-Mode") != "live" or "RABBIT_DEMO_DIR" in os.environ:
-        abort(403)
+        raise HTTPException(403)
+    if request.method == "POST":
+        if content_type(request) != "application/toml":
+            raise HTTPException(415)
+        return await read_body(request)
+
+
+@dashboard.get("/settings")
+@dashboard.post("/settings")
+def local_settings(request: Request, body: Annotated[bytes | None, Depends(settings_body)]):
+    global config
     try:
         with _settings_lock:
             data = settings.read_local(STATE)
             if data is None:
                 data = settings.EXAMPLE.read_bytes()
             revision = hashlib.sha256(data).hexdigest()
-            if request.method == "POST":
-                if request.mimetype != "application/toml":
-                    abort(415)
-                if not request.if_match.contains(revision):
-                    return {"error": "Settings changed. Reopen the editor before saving."}, 409
-                data = request.get_data()
+            if body is not None:
+                if request.headers.get("if-match") != f'"{revision}"':
+                    return JSONResponse(
+                        {"error": "Settings changed. Reopen the editor before saving."}, 409
+                    )
+                data = body
                 config = settings.save_local(STATE, data, config)
                 revision = hashlib.sha256(data).hexdigest()
-                app.logger.info("Saved %s", settings.LOCAL)
+                log.info("Saved %s", settings.LOCAL)
             return {"text": data.decode("utf-8-sig"), "revision": revision}
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
-        return {"error": str(exc)}, 400
+        return JSONResponse({"error": str(exc)}, 400)
     except OSError:
-        app.logger.exception("Cannot access settings in the state directory")
-        return {"error": "Check the container's permissions on the state folder."}, 503
+        log.exception("Cannot access settings in the state directory")
+        return JSONResponse(
+            {"error": "Check the container's permissions on the state folder."}, 503
+        )
 
 
-@app.get("/panel")
-def panel():
-    view = request.args.get("view", "overview")
+@dashboard.get("/panel")
+def panel(request: Request):
+    view = request.query_params.get("view", "overview")
     if view not in ("overview", "queue", "history", "logs", "detail"):
-        abort(404)
-    selected = request.args.get("job")
-    masked = request.args.get("live") != "1"
-    online, current, jobs, paths = live_data(view)
+        raise HTTPException(404)
+    selected = request.query_params.get("job")
+    masked = request.query_params.get("live") != "1"
+    online, current, jobs, paths = live_data(request, view)
     queue = pager = control = None
     revision = history_revision(jobs) if view == "history" and jobs and not masked else None
     if view in ("overview", "queue"):
-        queue, pager, control, current = queue_page(view, online, current)
+        queue, pager, control, current = queue_page(request, view, online, current)
     elif view == "history":
-        jobs, pager, current, selected = history_page(jobs, current, selected, masked)
+        jobs, pager, current, selected = history_page(request, jobs, current, selected, masked)
     active_trace = current.get("trace_id") if current else None
     inspecting_live = bool(selected and active_trace == selected)
     job = next((r for r in jobs if r["trace_id"] == selected), None)
@@ -607,7 +662,9 @@ def panel():
                 search["video_bytes"], current["video_seconds"]
             )
             if current.get("estimated_retained_bytes") is not None:
-                current["predicted_bytes"] = search["video_bytes"] + current["estimated_retained_bytes"]
+                current["predicted_bytes"] = (
+                    search["video_bytes"] + current["estimated_retained_bytes"]
+                )
     elapsed = percent = eta = search_age = None
     if current and "started" in current:
         now = current.get("suspended_at", time.time())
@@ -615,8 +672,10 @@ def panel():
         elapsed = now - current["started"] - paused
         if search:
             search_age = monitor.search_age(search, paused, now)
-    if current and current.get("duration_seconds") and (
-        current.get("stage") in ("encode", "copy") or current.get("checking_decode")
+    if (
+        current
+        and current.get("duration_seconds")
+        and (current.get("stage") in ("encode", "copy") or current.get("checking_decode"))
     ):
         total = current["duration_seconds"]
         done = current.get("out_seconds", 0)
@@ -625,148 +684,159 @@ def panel():
             eta = (total - done) / float(current["speed"].rstrip("x"))
         except KeyError, ValueError, AttributeError, ZeroDivisionError:
             pass
-    return render_template(
+    return templates.TemplateResponse(
+        request,
         "panel.html",
-        view=view,
-        refresh=g.refresh,
-        default_output=library.default_output(g.settings["watch"]),
-        demo="RABBIT_DEMO_DIR" in os.environ,
-        timezone=TIMEZONE.key,
-        masked=masked,
-        online=online,
-        current=current,
-        queue=queue,
-        jobs=jobs,
-        pager=pager,
-        control=control,
-        active_trace=active_trace,
-        inspecting_live=inspecting_live,
-        history_revision=revision,
-        job=job,
-        rows=rows,
-        truncated=truncated,
-        steps=steps,
-        stages=stages,
-        benchmarks=benchmarks,
-        percent=percent,
-        eta=eta,
-        elapsed=elapsed,
-        search=search,
-        search_age=search_age,
+        {
+            "view": view,
+            "refresh": request.state.refresh,
+            "default_output": library.default_output(request.state.settings["watch"]),
+            "demo": "RABBIT_DEMO_DIR" in os.environ,
+            "timezone": TIMEZONE.key,
+            "masked": masked,
+            "online": online,
+            "current": current,
+            "queue": queue,
+            "jobs": jobs,
+            "pager": pager,
+            "control": control,
+            "active_trace": active_trace,
+            "inspecting_live": inspecting_live,
+            "history_revision": revision,
+            "job": job,
+            "rows": rows,
+            "truncated": truncated,
+            "steps": steps,
+            "stages": stages,
+            "benchmarks": benchmarks,
+            "percent": percent,
+            "eta": eta,
+            "elapsed": elapsed,
+            "search": search,
+            "search_age": search_age,
+        },
     )
 
 
-@app.post("/control")
-def queue_control():
-    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
-        abort(403)
-    data = request.get_json()
-    if not isinstance(data, dict) or not isinstance(data.get("trace", ""), str):
-        abort(400)
+async def live_json(request: Request, limit):
+    if (
+        request.headers.get("X-Encoder-Mode") != "live"
+        or content_type(request) != "application/json"
+    ):
+        raise HTTPException(403)
+    try:
+        data = json.loads(await read_body(request, limit))
+    except ValueError, RecursionError:
+        raise HTTPException(400) from None
+    if not isinstance(data, dict):
+        raise HTTPException(400)
+    return data
+
+
+async def queue_request(request: Request):
+    # A selection can contain hundreds of files.
+    return await live_json(request, 1024 * 1024)
+
+
+async def job_request(request: Request):
+    return await live_json(request, 16384)
+
+
+@dashboard.post("/control")
+def queue_control(data: Annotated[dict, Depends(job_request)]):
+    if not isinstance(data.get("trace", ""), str):
+        raise HTTPException(400)
     action = data.get("action")
     try:
         result = monitor.request_control(DASH / "queue.sqlite3", action, data.get("trace"))
     except ValueError as exc:
-        return str(exc), 409
+        return PlainTextResponse(str(exc), 409)
     except sqlite3.Error:
-        app.logger.exception("Queue control failed")
-        return "Cannot reach the worker queue.", 503
-    app.logger.info("Queue action %s, state %s", action, result)
+        log.exception("Queue control failed")
+        return PlainTextResponse("Cannot reach the worker queue.", 503)
+    log.info("Queue action %s, state %s", action, result)
     return {"state": result}
 
 
-@app.post("/library")
-def import_folder():
-    data = queue_request()
+@dashboard.post("/library")
+def import_folder(request: Request, data: Annotated[dict, Depends(queue_request)]):
     if "RABBIT_DEMO_DIR" in os.environ and (
         data.get("action") != "browse_output" or STATE != Path(os.environ["RABBIT_DEMO_DIR"])
     ):
-        abort(403)
+        raise HTTPException(403)
     try:
-        result = library.plan(g.settings, STATE, data)
+        result = library.plan(request.state.settings, STATE, data)
         if data["action"] == "add":
-            app.logger.info("Queued %d files from %r", result["count"], data["folder"])
+            log.info("Queued %d files from %r", result["count"], data["folder"])
         return result
     except ValueError as exc:
-        return {"error": str(exc)}, 409
+        return JSONResponse({"error": str(exc)}, 409)
     except OSError, sqlite3.Error:
-        app.logger.exception("Cannot scan library or access queue")
-        return {"error": "Check the library mount, folder permissions and worker status."}, 503
-
-
-def queue_request():
-    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
-        abort(403)
-    # File and queue selections can exceed the 16 KiB settings upload limit.
-    request.max_content_length = 1024 * 1024
-    data = request.get_json()
-    if not isinstance(data, dict):
-        abort(400)
-    return data
+        log.exception("Cannot scan library or access queue")
+        return JSONResponse(
+            {"error": "Check the library mount, folder permissions and worker status."}, 503
+        )
 
 
 def queue_ref(item):
     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
-        abort(400)
+        raise HTTPException(400)
     if type(item.get("added")) not in (int, float) or not 0 <= item["added"] < 1e12:
-        abort(400)
+        raise HTTPException(400)
     return item["id"], item["added"]
 
 
 def queue_selection(items):
     if not isinstance(items, list) or not items:
-        abort(400)
+        raise HTTPException(400)
     jobs = {queue_ref(item) for item in items}
     if len(jobs) != len(items):
-        abort(400)
+        raise HTTPException(400)
     return jobs
 
 
-@app.post("/queue/requeue")
-def requeue():
-    data = queue_request()
+@dashboard.post("/queue/requeue")
+def requeue(request: Request, data: Annotated[dict, Depends(queue_request)]):
     if not all(isinstance(data.get(k), str) for k in ("id", "path", "profile")):
-        abort(400)
+        raise HTTPException(400)
     try:
         job = next((j for j in summaries(log_paths()) if j["trace_id"] == data["id"]), None)
         if not job or not job.get("source"):
-            return "This history entry is no longer available.", 409
-        library.requeue(g.settings, STATE, job, data["path"], data["profile"])
+            return PlainTextResponse("This history entry is no longer available.", 409)
+        library.requeue(request.state.settings, STATE, job, data["path"], data["profile"])
     except ValueError as exc:
-        return str(exc), 409
+        return PlainTextResponse(str(exc), 409)
     except OSError, sqlite3.Error:
-        app.logger.exception("Cannot requeue a file from History")
-        return "Check the mounted folders and worker queue.", 409
-    app.logger.info("Requeued history entry %s", data["id"])
-    return "", 204
+        log.exception("Cannot requeue a file from History")
+        return PlainTextResponse("Check the mounted folders and worker queue.", 409)
+    log.info("Requeued history entry %s", data["id"])
+    return Response(status_code=204)
 
 
-@app.post("/queue/move")
-def move():
-    data = queue_request()
+@dashboard.post("/queue/move")
+def move(request: Request, data: Annotated[dict, Depends(queue_request)]):
     jobs = queue_selection(data.get("jobs"))
     action = data.get("action")
     anchor = None
     if action in ("before", "after"):
         anchor = queue_ref(data.get("anchor"))
         if anchor in jobs:
-            abort(400)
+            raise HTTPException(400)
     elif action not in ("top", "bottom", "up", "down") or "anchor" in data:
-        abort(400)
+        raise HTTPException(400)
     try:
         index = monitor.move_queued(DASH / "queue.sqlite3", jobs, action, anchor)
     except ValueError as exc:
-        return str(exc), 409
+        return PlainTextResponse(str(exc), 409)
     except sqlite3.Error:
-        app.logger.exception("Cannot reorder the queue")
-        return "Cannot reach the worker queue.", 503
-    app.logger.info("Queue move %s for %d jobs", action, len(jobs))
-    return {"page": index // g.page_size + 1}
+        log.exception("Cannot reorder the queue")
+        return PlainTextResponse("Cannot reach the worker queue.", 503)
+    log.info("Queue move %s for %d jobs", action, len(jobs))
+    return {"page": index // request.state.page_size + 1}
 
 
-@app.post("/remove")
-def remove():
-    data = queue_request()
+@dashboard.post("/remove")
+def remove(data: Annotated[dict, Depends(queue_request)]):
     kind, key = data.get("kind"), data.get("id")
     try:
         if kind == "queue":
@@ -777,40 +847,35 @@ def remove():
             paths = log_paths()
             remove_history(paths, kind, key)
         else:
-            abort(400)
+            raise HTTPException(400)
     except ValueError as exc:
-        return str(exc), 409
+        return PlainTextResponse(str(exc), 409)
     except OSError, sqlite3.Error:
-        app.logger.exception("Cannot remove dashboard entry")
-        return "Cannot update the dashboard. Check the state directory.", 503
-    app.logger.info("Dashboard removal %s %s", kind, key)
-    return "", 204
+        log.exception("Cannot remove dashboard entry")
+        return PlainTextResponse("Cannot update the dashboard. Check the state directory.", 503)
+    log.info("Dashboard removal %s %s", kind, key)
+    return Response(status_code=204)
 
 
-@app.post("/destination")
-def destination():
-    if request.headers.get("X-Encoder-Mode") != "live" or not request.is_json:
-        abort(403)
-    data = request.get_json()
-    if not isinstance(data, dict) or not all(
-        isinstance(data.get(k), str) for k in ("id", "path", "previous")
-    ):
-        abort(400)
+@dashboard.post("/destination")
+def destination(request: Request, data: Annotated[dict, Depends(job_request)]):
+    if not all(isinstance(data.get(k), str) for k in ("id", "path", "previous")):
+        raise HTTPException(400)
     profile = data.get("profile", "")
     previous_profile = data.get("previousProfile", "")
     if not isinstance(profile, str) or not isinstance(previous_profile, str):
-        abort(400)
-    if profile and profile not in g.settings["profiles"]:
-        abort(400)
+        raise HTTPException(400)
+    if profile and profile not in request.state.settings["profiles"]:
+        raise HTTPException(400)
     previous_base = data.get("previousBase")
     if previous_base is not None and not isinstance(previous_base, str):
-        abort(400)
+        raise HTTPException(400)
     try:
         path, base = data["path"], None
         if path.startswith("/") or previous_base is not None:
             if not path.startswith(("/library/", "/output/")):
                 raise ValueError("Choose a destination inside a mounted folder.")
-            base, path = library.Library(g.settings["watch"]).destination(path)
+            base, path = library.Library(request.state.settings["watch"]).destination(path)
         monitor.edit(
             DASH / "queue.sqlite3",
             data["id"],
@@ -818,17 +883,40 @@ def destination():
             data["previous"],
             base=base,
             previous_base=previous_base,
-            default=library.default_output(g.settings["watch"]),
+            default=library.default_output(request.state.settings["watch"]),
             profile=profile,
             previous_profile=previous_profile,
         )
     except ValueError as exc:
-        return str(exc), 409
+        return PlainTextResponse(str(exc), 409)
     except OSError, sqlite3.Error:
-        app.logger.exception("Cannot update the output path")
-        return "Check the mounted folders and permissions.", 409
-    app.logger.info("Edited queued job %s, profile %s", data["id"], profile or "default")
-    return "", 204
+        log.exception("Cannot update the output path")
+        return PlainTextResponse("Check the mounted folders and permissions.", 409)
+    log.info("Edited queued job %s, profile %s", data["id"], profile or "default")
+    return Response(status_code=204)
+
+
+routes.include_router(dashboard)
+
+
+def create_app():
+    app = FastAPI(openapi_url=None)
+    app.mount("/static", StaticFiles(directory=ROOT / "static"))
+    app.include_router(routes)
+    # One web worker. Restarting it expires all sign-ins.
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=secrets.token_urlsafe(32),
+        session_cookie="rabbit_demo_session"
+        if "RABBIT_DEMO_DIR" in os.environ
+        else "rabbit_session",
+        max_age=7 * 86400,
+    )
+    app.middleware("http")(private)
+    return app
+
+
+app = create_app()
 
 
 def serve(target, address, *, factory=False):
@@ -837,11 +925,10 @@ def serve(target, address, *, factory=False):
 
     Granian(
         target,
-        interface=Interfaces.WSGI,
+        interface=Interfaces.ASGI,
         websockets=False,
         address=address,
         port=8080,
-        blocking_threads=4,
         factory=factory,
     ).serve()
 

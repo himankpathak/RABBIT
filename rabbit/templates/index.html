@@ -23,7 +23,7 @@
   <button id="theme" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Toggle theme"><svg class="icon"><use href="#moon"/></svg></button>
   <button id="privacy" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Show filenames"><svg class="icon"><use href="#hidden"/></svg></button>
   <form method="post" action="/logout">
-    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <input type="hidden" name="csrf" value="{{ request.session.csrf }}">
     <button type="submit" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Sign out" title="Sign out"><svg class="icon"><use href="#logout"/></svg></button>
   </form>
 </div>

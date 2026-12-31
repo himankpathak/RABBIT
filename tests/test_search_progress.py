@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 from rabbit import history, media, monitor, policy, timeline, web
 from tests.login import sign_in
 
@@ -144,11 +146,11 @@ sys.exit(1)
             }
             (state / "status.json").write_text(json.dumps({"updated": now, "current": active}))
             with patch.multiple(web, DASH=state, LOGS=state, USERNAME="admin", PASSWORD=b"test"):
-                client = web.app.test_client()
+                client = TestClient(web.app, follow_redirects=False)
                 sign_in(client, "admin", "test")
                 for live in (0, 1):
                     response = client.get(f"/panel?live={live}")
-                    html = response.get_data(as_text=True)
+                    html = response.text
                     self.assertIn("Search limit 8000 kbps", html)
                     self.assertIn("12800 kbps video", html)
                     self.assertIn("115.0 MB", html)
@@ -169,7 +171,7 @@ sys.exit(1)
                 active["search"] = {"target": 96, "attempt": 1, "phase": "Preparing", "updated": now}
                 active["predicted_bytes"] = 500_000_000
                 (state / "status.json").write_text(json.dumps({"updated": now, "current": active}))
-                html = client.get("/panel").get_data(as_text=True)
+                html = client.get("/panel").text
                 self.assertIn("12800 kbps video", html)
                 self.assertNotIn("9140 kbps", html)
                 self.assertNotIn("500.0 MB", html)

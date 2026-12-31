@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from fastapi.testclient import TestClient
+
 from rabbit import monitor, web
 from tests import demo
 from tests.login import sign_in
@@ -33,20 +35,18 @@ class DashboardTests(unittest.TestCase):
                 LOGS=self.root,
             )
         )
-        self.enterContext(
-            patch.dict(web.config["dashboard"], page_size=10, overview_queue_size=5)
-        )
-        self.client = web.app.test_client()
+        self.enterContext(patch.dict(web.config["dashboard"], page_size=10, overview_queue_size=5))
+        self.client = TestClient(web.app, follow_redirects=False)
         self.assertEqual(sign_in(self.client, *self.auth).status_code, 303)
 
     def panel(self, query=""):
         response = self.client.get("/panel?" + query)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("no-store", response.cache_control)
-        return response.get_data(as_text=True)
+        self.assertIn("no-store", response.headers["cache-control"])
+        return response.text
 
     def test_login_and_empty_masked_views(self):
-        guest = web.app.test_client()
+        guest = TestClient(web.app, follow_redirects=False)
         for url in ("/panel?live=1", "/settings"):
             self.assertEqual(guest.get(url).status_code, 401)
         for url in ("/destination", "/control", "/settings", "/logout"):
@@ -64,35 +64,36 @@ class DashboardTests(unittest.TestCase):
     def test_dashboard_pages_can_be_opened_directly(self):
         for path in ("/", "/queue", "/history", "/logs"):
             with self.subTest(path=path):
-                guest = web.app.test_client()
+                guest = TestClient(web.app, follow_redirects=False)
                 prompt = guest.get(path)
                 self.assertEqual(prompt.status_code, 302)
                 self.assertNotIn("WWW-Authenticate", prompt.headers)
-                self.assertEqual(sign_in(guest, *self.auth, prompt.location).location, path)
+                self.assertEqual(
+                    sign_in(guest, *self.auth, prompt.headers["location"]).headers["location"], path
+                )
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(f'href="{path}" data-view='.encode(), response.data)
-                self.assertNotIn(b"Masked", response.data)
-                self.assertIn(b'id="privacy"', response.data)
-                self.assertIn(b'id="panel"', response.data)
-                self.assertIn(b"/static/app.js", response.data)
+                self.assertIn(f'href="{path}" data-view='.encode(), response.content)
+                self.assertNotIn(b"Masked", response.content)
+                self.assertIn(b'id="privacy"', response.content)
+                self.assertIn(b'id="panel"', response.content)
+                self.assertIn(b"/static/app.js", response.content)
         self.assertEqual(self.client.get("/missing").status_code, 404)
 
     def test_rabbit_icon_is_shared_by_browser_and_dashboard(self):
-        page = self.client.get("/").get_data(as_text=True)
+        page = self.client.get("/").text
         self.assertIn('rel="icon" href="/static/rabbit.svg"', page)
         self.assertIn('<img src="/static/rabbit.svg"', page)
-        with self.client.get("/static/rabbit.svg") as icon:
-            self.assertEqual(icon.status_code, 200)
-            self.assertEqual(icon.mimetype, "image/svg+xml")
+        icon = self.client.get("/static/rabbit.svg")
+        self.assertEqual(icon.status_code, 200)
+        self.assertEqual(icon.headers["content-type"], "image/svg+xml")
 
     def test_sign_in_and_out(self):
-        client = web.app.test_client()
+        client = TestClient(web.app, follow_redirects=False)
         form = client.get("/login")
-        self.assertIn(b'autocomplete="username"', form.data)
-        self.assertIn(b'autocomplete="current-password"', form.data)
-        with client.get("/static/app.css") as style:
-            self.assertEqual(style.status_code, 200)
+        self.assertIn(b'autocomplete="username"', form.content)
+        self.assertIn(b'autocomplete="current-password"', form.content)
+        self.assertEqual(client.get("/static/app.css").status_code, 200)
         self.assertEqual(
             client.post(
                 "/login", data={"username": self.auth[0], "password": self.auth[1]}
@@ -104,25 +105,26 @@ class DashboardTests(unittest.TestCase):
                 rejected = sign_in(client, user, password)
                 self.assertEqual(rejected.status_code, 401)
                 self.assertNotIn("WWW-Authenticate", rejected.headers)
-                self.assertNotIn(password.encode(), rejected.data)
+                self.assertNotIn(password.encode(), rejected.content)
                 self.assertEqual(client.get("/panel").status_code, 401)
             accepted = sign_in(client, "operator", self.auth[1], "/login?next=//example.com")
-            self.assertEqual(accepted.location, "/")
-            self.assertIn("HttpOnly", accepted.headers["Set-Cookie"])
-            self.assertIn("SameSite=Lax", accepted.headers["Set-Cookie"])
+            self.assertEqual(accepted.headers["location"], "/")
+            self.assertIn("httponly", accepted.headers["Set-Cookie"].lower())
+            self.assertIn("samesite=lax", accepted.headers["Set-Cookie"].lower())
             self.assertEqual(client.get("/panel").status_code, 200)
             self.assertEqual(client.post("/logout").status_code, 403)
-            with client.session_transaction() as session:
-                token = session["csrf"]
-            self.assertEqual(client.post("/logout", data={"csrf": token}).location, "/login")
+            token = re.search(r'name="csrf" value="([^"]+)"', client.get("/").text)[1]
+            self.assertEqual(
+                client.post("/logout", data={"csrf": token}).headers["location"], "/login"
+            )
             self.assertEqual(client.get("/panel").status_code, 401)
 
     def test_login_fails_closed_without_password_or_after_restart(self):
         with patch.object(web, "PASSWORD", b""):
             self.assertEqual(self.client.get("/login").status_code, 503)
             self.assertEqual(self.client.get("/panel").status_code, 503)
-        with patch.dict(web.app.config, SECRET_KEY=b"new-key"):
-            self.assertEqual(self.client.get("/panel").status_code, 401)
+        restarted = TestClient(web.create_app(), cookies=self.client.cookies)
+        self.assertEqual(restarted.get("/panel").status_code, 401)
 
     def test_local_time_across_midnight_and_daylight_saving(self):
         self.enterContext(patch.object(web, "TIMEZONE", ZoneInfo("America/Los_Angeles")))
@@ -354,7 +356,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(history.count("data-label="), 10)
         self.assertNotIn("demo-S01E10-199", history)
         for label, count in (
-            ("Encoded", 130), ("Passthrough", 30), ("Review", 20), ("Failed", 10), ("Interrupted", 10)
+            ("Encoded", 130),
+            ("Passthrough", 30),
+            ("Review", 20),
+            ("Failed", 10),
+            ("Interrupted", 10),
         ):
             filtered = self.panel(f"view=history&live=1&outcome={label}")
             self.assertIn(f"1–10 of {count}", filtered)
@@ -386,7 +392,10 @@ class DashboardTests(unittest.TestCase):
 
     def test_removal_requires_login_live_mode_and_specific_target(self):
         payload = {"kind": "all", "id": "unknown"}
-        self.assertEqual(web.app.test_client().post("/remove", json=payload).status_code, 401)
+        self.assertEqual(
+            TestClient(web.app, follow_redirects=False).post("/remove", json=payload).status_code,
+            401,
+        )
         self.assertEqual(self.client.post("/remove", json=payload).status_code, 403)
         headers = {"X-Encoder-Mode": "live"}
         for data in ({}, {"kind": "all"}, {"kind": "queue", "id": "a"}, {"kind": "x", "id": "a"}):

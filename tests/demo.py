@@ -348,7 +348,7 @@ def simulate(active, state):
 
 
 def create_app():
-    """Initialize the disposable dashboard inside Granian's WSGI process."""
+    """Initialize the disposable dashboard inside Granian's ASGI process."""
     state = Path(os.environ["RABBIT_DEMO_DIR"])
     web.STATE = state
     web.config["watch"].update(
@@ -359,10 +359,9 @@ def create_app():
     )
     web.DASH = state / "dashboard"
     web.LOGS = state / "logs"
-    web.app.config["SESSION_COOKIE_NAME"] = "rabbit_demo_session"
     web.USERNAME = "demo"
     web.PASSWORD = b"demo"
-    return web.app
+    return web.create_app()
 
 
 def main():

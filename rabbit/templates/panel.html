@@ -307,7 +307,7 @@
         </button>
       {% endfor %}
       {% if not jobs and not current %}
-        <p id="empty" class="empty">{{ 'No matching jobs.' if request.args.get('q') or request.args.get('outcome') else 'No jobs recorded yet.' }}</p>
+        <p id="empty" class="empty">{{ 'No matching jobs.' if request.query_params.get('q') or request.query_params.get('outcome') else 'No jobs recorded yet.' }}</p>
       {% endif %}
       </div>
     </div>

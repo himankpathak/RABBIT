@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 from rabbit import history, media, monitor, settings, web, worker
 from tests.login import sign_in
 
@@ -50,7 +52,7 @@ class LibraryTests(unittest.TestCase):
                 PASSWORD=b"test",
             )
         )
-        self.client = web.app.test_client()
+        self.client = TestClient(web.app, follow_redirects=False)
         sign_in(self.client, "admin", "test")
         self.headers = {"X-Encoder-Mode": "live"}
         self.options = {"folder": "Shows", "layout": "mirror", "recursive": True}
@@ -76,9 +78,9 @@ class LibraryTests(unittest.TestCase):
     def add(self, **opts):
         plan = self.post("preview", **opts)
         self.assertEqual(plan.status_code, 200)
-        result = self.post("add", token=plan.json["token"], **opts)
-        self.assertEqual(result.status_code, 200, result.json)
-        return result.json
+        result = self.post("add", token=plan.json()["token"], **opts)
+        self.assertEqual(result.status_code, 200, result.json())
+        return result.json()
 
     def work(self):
         return worker.process_queue(self.args, self.cfg, self.jobs, self.queue)
@@ -96,12 +98,15 @@ class LibraryTests(unittest.TestCase):
 
         def process(path, dest, signature, config, *args, **kwargs):
             if not seen:
-                revision = self.client.get("/settings", headers=self.headers).json["revision"]
+                revision = self.client.get("/settings", headers=self.headers).json()["revision"]
                 response = self.client.post(
                     "/settings",
-                    content_type="application/toml",
-                    headers={**self.headers, "If-Match": f'"{revision}"'},
-                    data="[encode]\nbaseline_vmaf=96\nprofile='anime'\n[media]\nremove_tags=['title']",
+                    headers={
+                        "Content-Type": "application/toml",
+                        **self.headers,
+                        "If-Match": f'"{revision}"',
+                    },
+                    content="[encode]\nbaseline_vmaf=96\nprofile='anime'\n[media]\nremove_tags=['title']",
                 )
                 self.assertEqual(response.status_code, 200)
             elif len(seen) == 1:
@@ -127,17 +132,19 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(self.waiting())
 
     def test_private_picker(self):
-        self.assertEqual(web.app.test_client().post("/library").status_code, 401)
+        self.assertEqual(
+            TestClient(web.app, follow_redirects=False).post("/library").status_code, 401
+        )
         self.assertEqual(self.client.post("/library", json={}).status_code, 403)
         with patch.dict(os.environ, RABBIT_DEMO_DIR="demo"):
             self.assertEqual(self.post("browse").status_code, 403)
         (self.state / "dashboard/status.json").write_text(json.dumps({"updated": time.time()}))
-        self.assertNotIn(b'id="add-folder"', self.client.get("/panel").data)
-        self.assertIn(b'id="add-folder"', self.client.get("/panel?live=1").data)
+        self.assertNotIn(b'id="add-folder"', self.client.get("/panel").content)
+        self.assertIn(b'id="add-folder"', self.client.get("/panel?live=1").content)
         self.assertEqual(
-            self.post("browse", folder="").json, {"folders": ["Shows"], "videos": 0, "files": []}
+            self.post("browse", folder="").json(), {"folders": ["Shows"], "videos": 0, "files": []}
         )
-        self.assertEqual(self.post("browse").json["folders"], ["Café"])
+        self.assertEqual(self.post("browse").json()["folders"], ["Café"])
 
     def test_input_picker_shows_only_supported_videos_in_current_folder(self):
         self.fixture("Shows/Café/.hidden.mp4")
@@ -146,7 +153,7 @@ class LibraryTests(unittest.TestCase):
         self.fixture("Shows/Café/Other/inside.mkv")
         (self.file.parent / "linked.mp4").symlink_to(self.file)
         self.assertEqual(
-            self.post("browse", folder="Shows/Café").json,
+            self.post("browse", folder="Shows/Café").json(),
             {"folders": ["Other"], "files": ["a.MP4", "One.mkv"], "videos": 2},
         )
         self.assertFalse(self.work())
@@ -156,7 +163,7 @@ class LibraryTests(unittest.TestCase):
         self.fixture("Shows/Café/Two.mkv")
         self.fixture("Shows/Café/Other/One.mkv")
         selection = {"folder": "Shows/Café", "files": ["One.mkv", "Two.MP4"], "recursive": False}
-        plan = self.post("preview", **selection).json
+        plan = self.post("preview", **selection).json()
         self.assertEqual((plan["found"], plan["count"]), (2, 2))
         self.fixture("Shows/Café/New.mkv")
         result = self.post("add", token=plan["token"], **selection)
@@ -174,7 +181,7 @@ class LibraryTests(unittest.TestCase):
             with self.subTest(files=files):
                 self.assertEqual(self.post("preview", files=files, **selection).status_code, 409)
         selection["files"] = ["One.mkv"]
-        token = self.post("preview", **selection).json["token"]
+        token = self.post("preview", **selection).json()["token"]
         self.file.unlink()
         self.file.symlink_to("Other.mkv")
         self.assertEqual(self.post("add", token=token, **selection).status_code, 409)
@@ -183,12 +190,12 @@ class LibraryTests(unittest.TestCase):
     def test_preview_warns_about_output_files_and_rechecks_before_adding(self):
         (self.output / "Café").mkdir()
         target = self.output / "Café/One.mp4"
-        preview = self.post("preview").json
+        preview = self.post("preview").json()
         target.write_text("keep me")
         changed = self.post("add", token=preview["token"])
         self.assertEqual(changed.status_code, 409)
-        self.assertIn("already exists: /output/Café/One.mp4", changed.json["error"])
-        preview = self.post("preview").json
+        self.assertIn("already exists: /output/Café/One.mp4", changed.json()["error"])
+        preview = self.post("preview").json()
         self.assertEqual(preview["count"], 0)
         self.assertEqual(preview["existing"], 1)
         self.assertEqual(preview["existing_paths"], ["Café/One.mp4"])
@@ -221,9 +228,7 @@ class LibraryTests(unittest.TestCase):
                 }
                 data = (True, current if stage else None, [], [])
                 with patch.object(web, "live_data", return_value=data):
-                    panel = self.client.get(f"/panel?view={view}&live={live}").get_data(
-                        as_text=True
-                    )
+                    panel = self.client.get(f"/panel?view={view}&live={live}").text
                 self.assertEqual('data-action="options"' in panel, can_stop)
                 self.assertEqual('data-action="suspend"' in panel, can_pause)
                 if not live:
@@ -238,11 +243,11 @@ class LibraryTests(unittest.TestCase):
             for view in ("overview", "queue"):
                 panel = self.client.get(f"/panel?live=1&view={view}")
                 self.assertEqual(panel.status_code, 200)
-                self.assertIn(b'id="add-folder"', panel.data)
+                self.assertIn(b'id="add-folder"', panel.content)
                 if action:
-                    self.assertIn(f'data-action="{action}"'.encode(), panel.data)
+                    self.assertIn(f'data-action="{action}"'.encode(), panel.content)
                 else:
-                    self.assertNotIn(b"data-action=", panel.data)
+                    self.assertNotIn(b"data-action=", panel.content)
 
         check()
         monitor.request_control(self.queue_path, "pause")
@@ -280,9 +285,9 @@ class LibraryTests(unittest.TestCase):
         a, b, c, d, e = self.waiting()
         monitor.request_control(self.queue_path, "pause")
         with patch.dict(self.cfg["dashboard"], page_size=2):
-            self.assertEqual(self.move("bottom", [d, b]).json, {"page": 3})
+            self.assertEqual(self.move("bottom", [d, b]).json(), {"page": 3})
             self.assertEqual(self.waiting(), [a, c, e, b, d])
-            self.assertEqual(self.move("top", [d, b]).json, {"page": 1})
+            self.assertEqual(self.move("top", [d, b]).json(), {"page": 1})
             self.assertEqual(self.waiting(), [b, d, a, c, e])
         self.move("down", [b, d, c])
         self.assertEqual(self.waiting(), [a, b, d, e, c])
@@ -330,7 +335,10 @@ class LibraryTests(unittest.TestCase):
         self.add()
         a, b = self.waiting()
         data = {"jobs": [b], "action": "top"}
-        self.assertEqual(web.app.test_client().post("/queue/move", json=data).status_code, 401)
+        self.assertEqual(
+            TestClient(web.app, follow_redirects=False).post("/queue/move", json=data).status_code,
+            401,
+        )
         self.assertEqual(self.client.post("/queue/move", json=data).status_code, 403)
         self.assertEqual(self.move("top", []).status_code, 400)
         self.assertEqual(self.move("bottom", [a, a]).status_code, 400)
@@ -368,8 +376,10 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.file.read_text(), "placeholder")
         self.restart()
         self.assertFalse(self.work())
-        self.assertEqual(self.queue.execute("SELECT name FROM queue").fetchall(), [("Shows/Café/Two.mkv",)])
-        self.assertEqual(self.post("preview", layout="flat").json["examples"], ["One.mp4"])
+        self.assertEqual(
+            self.queue.execute("SELECT name FROM queue").fetchall(), [("Shows/Café/Two.mkv",)]
+        )
+        self.assertEqual(self.post("preview", layout="flat").json()["examples"], ["One.mp4"])
 
     def test_remove_waiting_job_survives_restart_and_allows_reimport(self):
         self.add()
@@ -397,8 +407,8 @@ class LibraryTests(unittest.TestCase):
         (self.output / ".encoder-staging").mkdir()
         (self.output / "outside").symlink_to(self.root)
         (self.output / "file.mp4").touch()
-        self.assertEqual(self.post("browse_output", folder="").json, {"folders": ["TV"]})
-        self.assertEqual(self.post("browse_output", folder="TV").json, {"folders": ["Shows"]})
+        self.assertEqual(self.post("browse_output", folder="").json(), {"folders": ["TV"]})
+        self.assertEqual(self.post("browse_output", folder="TV").json(), {"folders": ["Shows"]})
         for name in ("outside", "../library", "/tmp", ".encoder-staging", "file.mp4"):
             self.assertEqual(self.post("browse_output", folder=name).status_code, 409)
         self.assertFalse(self.work())
@@ -410,8 +420,8 @@ class LibraryTests(unittest.TestCase):
         self.w["output_dir"] = str(self.root / "Shows/Output")
         (self.root / "Shows/link").symlink_to(self.base)
         (self.root / "Shows/Other.mkv").symlink_to(self.file)
-        self.assertEqual(self.post("browse").json["folders"], ["Café"])
-        self.assertEqual(self.post("preview").json["count"], 1)
+        self.assertEqual(self.post("browse").json()["folders"], ["Café"])
+        self.assertEqual(self.post("preview").json()["count"], 1)
         for invalid in (
             "/",
             "../",
@@ -436,7 +446,7 @@ class LibraryTests(unittest.TestCase):
         monitor.request_control(self.queue_path, "pause")
         self.assertEqual(self.add(prefix="TV", profile="grain")["examples"], ["TV/Café/One.mp4"])
         self.assertFalse(self.work())
-        self.assertEqual(self.post("preview").json["queued"], 1)
+        self.assertEqual(self.post("preview").json()["queued"], 1)
         key, profile = self.queue.execute("SELECT id,profile_override FROM queue").fetchone()
         self.assertEqual(profile, "grain")
         monitor.edit(
@@ -459,7 +469,7 @@ class LibraryTests(unittest.TestCase):
                 process.call_args.args[:2], (self.file, self.output / "Custom/One.mp4")
             )
             self.assertEqual(process.call_args.args[3]["encode"]["profile"], "anime")
-        result = self.post("preview").json
+        result = self.post("preview").json()
         self.assertEqual((result["count"], result["completed"]), (1, 1))
         self.assertTrue(self.file.exists())
 
@@ -468,19 +478,19 @@ class LibraryTests(unittest.TestCase):
         self.fixture("Shows/Two.mkv")
         self.fixture("Shows/other/empty.mp4").write_bytes(b"")
         self.fixture("Shows/notes.txt")
-        self.assertEqual(self.post("preview", recursive=False).json["found"], 1)
+        self.assertEqual(self.post("preview", recursive=False).json()["found"], 1)
         result = self.add(layout="flat")
         self.assertEqual((result["count"], result["conflicts"], result["empty"]), (1, 2, 1))
         self.assertEqual(result["examples"], ["Two.mp4"])
         (self.output / "Café").symlink_to(self.errors)
-        self.assertEqual(self.post("preview").json["conflicts"], 1)
+        self.assertEqual(self.post("preview").json()["conflicts"], 1)
         (self.output / "other").mkdir()
         (self.output / "other/ONE.mp4").touch()
-        self.assertEqual(self.post("preview").json["conflicts"], 2)
-        self.assertEqual(self.post("preview", prefix="new").json["count"], 2)
+        self.assertEqual(self.post("preview").json()["conflicts"], 2)
+        self.assertEqual(self.post("preview", prefix="new").json()["count"], 2)
 
     def test_stale_confirmation_and_repeat_submit(self):
-        token = self.post("preview").json["token"]
+        token = self.post("preview").json()["token"]
         self.fixture("Shows/Two.mkv")
         self.assertEqual(self.post("add", token=token).status_code, 409)
         self.assertFalse(self.work())
@@ -607,7 +617,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertTrue(self.work())
             failed, previous = web.summaries(web.log_paths())
             self.assertEqual((failed["event"], previous), ("failed", original))
-            self.assertEqual(self.post("preview").json["completed"], 1)
+            self.assertEqual(self.post("preview").json()["completed"], 1)
             self.assertEqual(requeue(failed, second.name), 204)
             self.assertTrue(self.work())
             self.assertFalse(self.work())
@@ -651,7 +661,7 @@ class LibraryTests(unittest.TestCase):
     def test_adjacent_output_is_scoped_and_ignores_old_results(self):
         self.fixture("Shows/output/Café/One.mp4")
         self.fixture("Shows/Two.mkv")
-        plan = self.post("preview", beside=True).json
+        plan = self.post("preview", beside=True).json()
         self.assertEqual((plan["found"], plan["conflicts"], plan["count"]), (2, 1, 1))
         self.assertEqual(plan["examples"], ["Two.mp4"])
         self.assertEqual(self.post("add", beside=False, token=plan["token"]).status_code, 409)
@@ -663,7 +673,7 @@ class LibraryTests(unittest.TestCase):
         with patch(
             "rabbit.library.os.access", side_effect=lambda folder, mode: folder == self.output
         ):
-            self.assertIn("read-only", self.post("preview", beside=True).json["error"])
+            self.assertIn("read-only", self.post("preview", beside=True).json()["error"])
             self.assertEqual(self.post("preview").status_code, 200)
         (self.root / "Shows/output").symlink_to(self.errors)
         self.assertEqual(self.post("preview", beside=True).status_code, 409)
@@ -692,9 +702,9 @@ class LibraryTests(unittest.TestCase):
             self.assertTrue(self.work())
         self.assertEqual((target / "Custom/Film.mp4").read_bytes(), self.file.read_bytes())
         self.assertFalse((self.output / "Custom/Film.mp4").exists())
-        self.assertEqual(self.post("preview").json["found"], 1)
+        self.assertEqual(self.post("preview").json()["found"], 1)
         self.assertEqual(self.post("browse", folder="Shows/output").status_code, 409)
-        self.assertEqual(self.post("browse").json["folders"], ["Café"])
+        self.assertEqual(self.post("browse").json()["folders"], ["Café"])
 
     def test_recover_adjacent_after_verification(self):
         self.add(beside=True)
@@ -733,9 +743,9 @@ class LibraryTests(unittest.TestCase):
         self.assertIn('value="/library/output"', page)
         self.assertNotIn('data-mount="/output"', page)
         self.assertEqual(self.post("preview", output="/output/TV").status_code, 409)
-        self.assertEqual(self.post("browse", folder="").json["folders"], ["Shows"])
+        self.assertEqual(self.post("browse", folder="").json()["folders"], ["Shows"])
         self.assertEqual(
-            self.post("browse_output", path="/library").json["folders"], ["output", "Shows"]
+            self.post("browse_output", path="/library").json()["folders"], ["output", "Shows"]
         )
         self.add(output="/library/output/TV")
         with patch("rabbit.worker.process") as process:
@@ -758,9 +768,9 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(self.post("preview", output=target).status_code, 409)
         self.w["error_dir"] = str(self.root / "Encoded/Café")
         Path(self.w["error_dir"]).mkdir(parents=True)
-        self.assertEqual(self.post("preview", output="/library/Encoded").json["conflicts"], 1)
-        self.assertEqual(self.post("browse_output", path="/library/Encoded").json["folders"], [])
-        self.assertEqual(self.post("preview", output="/library").json["count"], 1)
+        self.assertEqual(self.post("preview", output="/library/Encoded").json()["conflicts"], 1)
+        self.assertEqual(self.post("browse_output", path="/library/Encoded").json()["folders"], [])
+        self.assertEqual(self.post("preview", output="/library").json()["count"], 1)
 
     def test_edit_moves_between_mounts_and_locks_old_destination(self):
         self.add(output="/output/Series")
@@ -808,17 +818,19 @@ class LibraryTests(unittest.TestCase):
             self.assertTrue(self.work())
         result = self.root / "Shows/Results/Café/One.mp4"
         self.assertEqual(result.read_bytes(), self.file.read_bytes())
-        self.assertEqual(self.post("preview").json["found"], 1)
+        self.assertEqual(self.post("preview").json()["found"], 1)
         self.fixture("Shows/Results/Other.mp4")
-        self.assertEqual(self.post("preview").json["found"], 2)
+        self.assertEqual(self.post("preview").json()["found"], 2)
         result.write_text("new unrelated file")
-        self.assertEqual(self.post("preview").json["found"], 3)
+        self.assertEqual(self.post("preview").json()["found"], 3)
 
     def test_duplicate_full_path_across_different_bases(self):
         self.add(output="/library/Encoded")
         self.fixture("Films/ONE.mp4")
         self.assertEqual(
-            self.post("preview", folder="Films", output="/library/Encoded/Café").json["conflicts"],
+            self.post("preview", folder="Films", output="/library/Encoded/Café").json()[
+                "conflicts"
+            ],
             1,
         )
         self.add(folder="Films", output="/output")

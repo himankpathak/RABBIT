@@ -1,6 +1,6 @@
 # Working on RABBIT
 
-RABBIT runs a Python worker and a Flask dashboard in one container. The dashboard uses Jinja and plain JavaScript. The worker runs ab-av1, FFmpeg and FFprobe.
+RABBIT runs a Python worker and a FastAPI dashboard in one container. The dashboard uses Jinja and plain JavaScript. The worker runs ab-av1, FFmpeg and FFprobe.
 
 ## Keep changes small
 
@@ -12,7 +12,7 @@ RABBIT runs a Python worker and a Flask dashboard in one container. The dashboar
 
 ## Build the dashboard
 
-- Render HTML with Flask and Jinja in `rabbit/templates/`. Reuse macros and partials for components that appear on several pages.
+- Render HTML with FastAPI and Jinja in `rabbit/templates/`. Reuse macros and partials for components that appear on several pages.
 - Use Basecoat for controls. Its bundled stylesheet includes Tailwind CSS. Only use utility classes that the bundle contains. Put custom styles in `rabbit/static/app.css` and leave the vendor file unchanged.
 - Use Flexbox for new layouts. Set spacing with `gap`, let controls wrap on narrow screens and give flexible text containers `min-width: 0` so long filenames fit.
 - Keep the dashboard within the viewport. Scroll long lists and details inside their panels. Switching History jobs or expanding logs must keep the header and job list in place.
@@ -34,7 +34,7 @@ RABBIT runs a Python worker and a Flask dashboard in one container. The dashboar
 
 Keep tests in `tests/`. For a bug, reproduce the failure in a test before fixing it. Extend existing coverage where possible.
 
-- Use integration tests for workflows. Exercise the Flask routes with temporary folders and SQLite databases. Run the JavaScript for changes to clicks or live updates.
+- Use integration tests for workflows. Exercise the FastAPI routes with temporary folders and SQLite databases. Run the JavaScript for changes to clicks or live updates.
 - Assert the result. After removing a waiting job, restart the worker and make sure that the job stays out of the queue and the original still exists.
 - Avoid tests that only match markup, wording or mock calls. Use unit tests for calculations and policy boundaries.
 - Simulate failures where they occur. Wait for state changes with a timeout instead of sleeping for a fixed time.

@@ -9,6 +9,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 from rabbit import monitor, settings, web
 from tests.login import sign_in
 
@@ -37,23 +39,26 @@ class SettingsEditorTests(unittest.TestCase):
                 PASSWORD=self.auth[1].encode(),
             )
         )
-        self.client = web.app.test_client()
+        self.client = TestClient(web.app, follow_redirects=False)
         self.assertEqual(sign_in(self.client, *self.auth).status_code, 303)
         self.original = self.get()
 
     def get(self):
         response = self.client.get("/settings", headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("no-store", response.cache_control)
-        return response.json
+        self.assertIn("no-store", response.headers["cache-control"])
+        return response.json()
 
     def save(self, text, revision=None):
         revision = revision or self.original["revision"]
         return self.client.post(
             "/settings",
-            data=text,
-            content_type="application/toml",
-            headers={**self.headers, "If-Match": f'"{revision}"'},
+            content=text,
+            headers={
+                "Content-Type": "application/toml",
+                **self.headers,
+                "If-Match": f'"{revision}"',
+            },
         )
 
     def test_auth_mask_demo_and_request_limits(self):
@@ -65,6 +70,7 @@ class SettingsEditorTests(unittest.TestCase):
                     403,
                 )
         self.assertEqual(self.save("a" * 16385).status_code, 413)
+        self.assertEqual(self.save(iter([b"a" * 16384, b"b"])).status_code, 413)
         self.assertEqual(
             self.client.post("/settings", headers=self.headers).status_code,
             415,
@@ -82,7 +88,7 @@ class SettingsEditorTests(unittest.TestCase):
         with closing(monitor.open_queue(self.state)) as queue:
             monitor.sync(queue, [(str(i), f"{i}.mkv", "live", 42, f"{i}.mp4", i) for i in range(20)])
         (web.DASH / "status.json").write_text(json.dumps({"updated": time.time()}))
-        panel = self.client.get("/panel?view=queue&live=1").get_data(as_text=True)
+        panel = self.client.get("/panel?view=queue&live=1").text
         self.assertIn("1–15 of 20", panel)
         self.assertEqual(self.save("[encode]\nbaseline_vmaf=96").status_code, 409)
         self.assertEqual(self.file.read_text(), text)
@@ -127,6 +133,6 @@ class SettingsEditorTests(unittest.TestCase):
             with self.subTest(data=data):
                 response = self.save(data)
                 self.assertEqual(response.status_code, 400)
-                self.assertIn("error", response.json)
+                self.assertIn("error", response.json())
         self.assertEqual(self.file.read_text(), self.original["text"])
         self.assertFalse((self.state / "config.local.toml.bak").exists())

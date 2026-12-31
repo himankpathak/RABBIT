@@ -16,6 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 from rabbit import library, media, monitor, policy, web, worker
 from tests.login import sign_in
 
@@ -256,12 +258,12 @@ class RecoveryTests(unittest.TestCase):
         self.enterContext(
             patch.multiple(web, DASH=self.database.parent, USERNAME="admin", PASSWORD=b"test")
         )
-        client = web.app.test_client()
+        client = TestClient(web.app, follow_redirects=False)
         payload = {"action": "pause"}
         self.assertEqual(client.post("/control", json=payload).status_code, 401)
         sign_in(client, "admin", "test")
         self.assertEqual(client.post("/control", json=payload).status_code, 403)
-        self.assertNotIn(b"data-action=", client.get("/panel").data)
+        self.assertNotIn(b"data-action=", client.get("/panel").content)
 
         def post(action, trace=""):
             return client.post(
@@ -270,23 +272,23 @@ class RecoveryTests(unittest.TestCase):
                 headers={"X-Encoder-Mode": "live"},
             )
 
-        self.assertEqual(post("pause").json["state"], "paused")
+        self.assertEqual(post("pause").json()["state"], "paused")
         self.assertIsNone(monitor.claim(queue, "id"))
-        self.assertEqual(post("resume").json["state"], "idle")
+        self.assertEqual(post("resume").json()["state"], "idle")
         monitor.claim(queue, "id", trace="new")
         self.assertEqual(post("stop", "old").status_code, 409)
-        self.assertEqual(post("pause").json["state"], "draining")
-        self.assertEqual(post("resume").json["state"], "running")
+        self.assertEqual(post("pause").json()["state"], "draining")
+        self.assertEqual(post("resume").json()["state"], "running")
         self.assertEqual(post("suspend", "old").status_code, 409)
         self.assertEqual(post("remove", "old").status_code, 409)
         self.assertEqual(post("finish", "old").status_code, 409)
-        self.assertEqual(post("suspend", "new").json["state"], "pausing")
+        self.assertEqual(post("suspend", "new").json()["state"], "pausing")
         self.assertEqual(post("resume").status_code, 409)
         self.assertEqual(post("continue", "old").status_code, 409)
-        self.assertEqual(post("continue", "new").json["state"], "running")
-        self.assertEqual(post("suspend", "new").json["state"], "pausing")
-        self.assertEqual(post("finish", "new").json["state"], "draining")
-        self.assertEqual(post("stop", "new").json["state"], "stopping")
+        self.assertEqual(post("continue", "new").json()["state"], "running")
+        self.assertEqual(post("suspend", "new").json()["state"], "pausing")
+        self.assertEqual(post("finish", "new").json()["state"], "draining")
+        self.assertEqual(post("stop", "new").json()["state"], "stopping")
         self.assertEqual(post("resume").status_code, 409)
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux process signals")
@@ -301,7 +303,9 @@ print(os.getpid(), flush=True)
 signal.sigwait([signal.SIGCONT])
 print(os.getpid(), flush=True)
 """
-        parent = "import subprocess, sys; subprocess.check_call([sys.executable, '-c', sys.argv[1]])"
+        parent = (
+            "import subprocess, sys; subprocess.check_call([sys.executable, '-c', sys.argv[1]])"
+        )
         pids = []
 
         def progress(stream, line):
