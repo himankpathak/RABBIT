@@ -571,8 +571,50 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(config["encode"]["profile"], "anime")
         self.assertEqual(self.file.read_text(), "placeholder")
         self.assertFalse(self.work())
-        self.assertEqual(retry().status_code, 409)
         self.assertEqual(web.summaries(web.log_paths()), [job])
+
+    def test_history_rerun_preserves_previous_output_and_scan_completion(self):
+        self.add()
+        first = self.output / "Café/One.mp4"
+        second = self.output / "Second.mp4"
+
+        def publish(src, dest, *args, **kwargs):
+            dest.write_text("first" if not first.exists() else "second")
+
+        def requeue(job, path):
+            return self.client.post(
+                "/queue/requeue", headers=self.headers,
+                json={"id": job["trace_id"], "path": f"/output/{path}", "profile": ""},
+            ).status_code
+
+        with (
+            self.assertLogs("encoder", "INFO"),
+            worker.lock_staging(self.output),
+            patch("rabbit.media.probe"),
+            patch("rabbit.policy.tune_job", side_effect=lambda path, info, cfg, *_: cfg),
+            patch("rabbit.policy.decide", return_value=(None, "copy", None)),
+            patch("rabbit.media.mux", side_effect=publish),
+            patch("rabbit.media.validate"),
+        ):
+            logging.getLogger("encoder").addHandler(history.DailyLog(self.state / "logs", 90, False))
+            self.assertTrue(self.work())
+            (original,) = web.summaries(web.log_paths())
+            self.assertEqual(requeue(original, "Café/One.mp4"), 409)
+            self.assertEqual(requeue(original, second.name), 204)
+            self.restart()
+            self.w["max_attempts"] = 1
+            with patch("rabbit.media.probe", side_effect=OSError("offline")):
+                self.assertTrue(self.work())
+            failed, previous = web.summaries(web.log_paths())
+            self.assertEqual((failed["event"], previous), ("failed", original))
+            self.assertEqual(self.post("preview").json["completed"], 1)
+            self.assertEqual(requeue(failed, second.name), 204)
+            self.assertTrue(self.work())
+            self.assertFalse(self.work())
+        self.assertEqual(first.read_text(), "first")
+        self.assertEqual(second.read_text(), "second")
+        self.assertEqual(self.file.read_text(), "placeholder")
+        self.assertEqual([j["event"] for j in web.summaries(web.log_paths())], ["done", "failed", "done"])
 
     def test_publish_then_rescan_and_admit_only_new_files(self):
         self.add(prefix="Archive")

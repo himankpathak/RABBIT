@@ -56,7 +56,7 @@ Removing a job leaves the original file in place. Scan its folder to add it agai
 
 Search History by filename or folder to see how long each job took, how much space it saved and why RABBIT chose **Encoded** or **Passthrough**. Passthrough keeps the original video and audio streams in the output MP4.
 
-To retry a **Review** job, show filenames and choose **Add back to queue** in History. Check the profile and output path before adding it. RABBIT keeps the previous attempt in History. If the original file changed, scan its folder again.
+To run any job again, show filenames in History and choose **Add back to queue**. Check the profile and choose an unused output path. RABBIT keeps the previous attempt in History. If the original file changed, scan its folder again.
 
 Right-click a job for actions specific to that file. Right-click the page background for shortcuts. Hold Shift while right-clicking to open the browser menu.
 

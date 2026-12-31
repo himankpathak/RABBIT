@@ -53,8 +53,14 @@ class PublicationError(RuntimeError):
 def init_database(db):
     db.execute(
         "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, path TEXT, status TEXT, "
-        "attempts INTEGER, updated REAL, error TEXT)"
+        "attempts INTEGER, updated REAL, error TEXT, completed INTEGER NOT NULL DEFAULT 0)"
     )
+    # A failed rerun must not make a previously completed input eligible for folder scans.
+    if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='completed'").fetchone():
+        with db:
+            db.execute("BEGIN")
+            db.execute("ALTER TABLE jobs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE jobs SET completed=1 WHERE status='done'")
     db.execute(
         "CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT)"
     )
@@ -66,8 +72,11 @@ def init_database(db):
 def record(db, key, path, status, attempts, error):
     with db:
         db.execute(
-            "INSERT OR REPLACE INTO jobs VALUES (?,?,?,?,?,?)",
-            (key, str(path), status, attempts, time.time(), error),
+            """INSERT INTO jobs (id,path,status,attempts,updated,error,completed)
+               VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+               status=excluded.status, attempts=excluded.attempts, updated=excluded.updated,
+               error=excluded.error, completed=jobs.completed OR excluded.completed""",
+            (key, str(path), status, attempts, time.time(), error, status == "done"),
         )
         if status == "done":
             row = db.execute("SELECT data FROM publication WHERE id=1").fetchone()
@@ -456,14 +465,16 @@ def scan(args, cfg, db, seen, queue=None):
             if source.suffix.lower() != ".mp4":
                 dest = dest.with_suffix(".mp4")
         key = library.job_id(path, signature[:2], output)
-        row = db.execute("SELECT status, attempts, updated FROM jobs WHERE id=?", (key,)).fetchone()
+        row = db.execute(
+            "SELECT status, attempts, updated, completed FROM jobs WHERE id=?", (key,)
+        ).fetchone()
         attempts = 0
         # A quarantined original that reappears in the inbox was returned for another try.
         if row and row[0] == "quarantined":
             row = None
         if row and not args.dry_run:
-            status, attempts, updated = row
-            if status == "done":
+            status, attempts, updated, completed = row
+            if completed:
                 continue
             if args.retry:
                 attempts = 0
@@ -768,10 +779,7 @@ def process_queue(args, cfg, db, queue):
         "SELECT status, attempts, updated FROM jobs WHERE id=?", (key,)
     ).fetchone()
     same_batch = previous and previous[2] >= added
-    if previous and (
-        previous[0] == "done"
-        or (same_batch and (previous[0] == "review" or previous[1] >= w["max_attempts"]))
-    ):
+    if same_batch and (previous[0] in ("done", "review") or previous[1] >= w["max_attempts"]):
         # A restart can occur between recording the result and releasing the queue row.
         monitor.release(queue, key, keep=False)
         return True

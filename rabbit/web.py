@@ -246,7 +246,7 @@ def events(paths, trace=None):
 def pagination(total, *, size, page=None):
     pages = max(1, (total + size - 1) // size)
     if page is None:
-        page = request.args.get("page", 1, type=int)
+        page = pages if request.args.get("page") == "last" else request.args.get("page", 1, type=int)
     page = max(1, min(pages, page))
     offset = (page - 1) * size
     return {
@@ -731,15 +731,15 @@ def requeue():
         abort(400)
     try:
         job = next((j for j in summaries(log_paths()) if j["trace_id"] == data["id"]), None)
-        if not job or job["event"] != "review" or not job.get("source"):
-            return "This review is no longer available.", 409
+        if not job or not job.get("source"):
+            return "This history entry is no longer available.", 409
         library.requeue(g.settings, STATE, job, data["path"], data["profile"])
     except ValueError as exc:
         return str(exc), 409
     except OSError, sqlite3.Error:
-        app.logger.exception("Cannot requeue a reviewed file")
+        app.logger.exception("Cannot requeue a file from History")
         return "Check the mounted folders and worker queue.", 409
-    app.logger.info("Requeued review %s", data["id"])
+    app.logger.info("Requeued history entry %s", data["id"])
     return "", 204
 
 

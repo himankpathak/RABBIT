@@ -99,7 +99,7 @@ In **Queue**, choose **Edit job** to browse to another folder, type a full MP4 p
 
 Show filenames to reorder waiting files. Shift-click a checkbox to select a range on the page. You can select more files on other pages, then choose **Move** or **Remove** above the list. Moves keep the selected files in queue order. The active job keeps running and files waiting for a retry keep their delay.
 
-Dashboard imports leave originals in place. If a file changes after the scan, check **History** and rescan once the file is stable. You can also rescan to retry failed jobs. Show filenames to search History by source or destination.
+Dashboard imports leave originals in place. Show filenames in **History** to search by source or destination. Choose **Add back to queue** on any previous attempt to run the original file again. For completed jobs, RABBIT suggests a new filename. Choose an unused path and check the profile before adding it. If the source changed, rescan its folder once the file is stable.
 
 ## Encoding profiles
 

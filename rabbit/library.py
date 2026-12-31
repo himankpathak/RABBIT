@@ -246,7 +246,7 @@ def plan(config, state, data):
     candidates = []
     conflicts, existing = [], []
     with closing(sqlite3.connect((state / "jobs.sqlite3").as_uri() + "?mode=ro", uri=True)) as jobs:
-        completed = {key for (key,) in jobs.execute("SELECT id FROM jobs WHERE status='done'")}
+        completed = {key for (key,) in jobs.execute("SELECT id FROM jobs WHERE completed=1")}
         results = {
             path: (size, mtime) for path, size, mtime in jobs.execute("SELECT * FROM outputs")
         }
@@ -345,8 +345,6 @@ def requeue(config, state, job, destination, profile):
             raise ValueError("Another queued file uses this output path.")
         database = state / "jobs.sqlite3"
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as jobs:
-            if jobs.execute("SELECT 1 FROM jobs WHERE id=? AND status='done'", (key,)).fetchone():
-                raise ValueError("This video has already been processed.")
             if jobs.execute(
                 "SELECT 1 FROM outputs WHERE path=? AND size=? AND mtime=?", (str(source), *signature)
             ).fetchone():

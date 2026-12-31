@@ -7,10 +7,10 @@ function pageFromURL() {
   return location.pathname.slice(1) || 'overview'
 }
 
-function navigate(page, job) {
+function navigate(page, job, pageNumber) {
   const path = page === 'overview' ? '/' : '/' + page
   if (location.pathname !== path) history.pushState(null, '', path)
-  load(page, job)
+  return load(page, job, false, pageNumber)
 }
 
 window.addEventListener('popstate', () => load(pageFromURL()))
@@ -123,7 +123,7 @@ function queueControls() {
       action('Show filenames', () => $('privacy').click())
       return
     }
-    if (job.hasAttribute('data-requeue')) action('Add back to queue…', () => retryJob(job))
+    action('Add back to queue…', () => retryJob(job))
     action('Delete from history…', () => confirmHistoryRemoval(job), true)
   }
 
@@ -556,8 +556,10 @@ document.addEventListener('click', e => {
 function retryJob(row) {
   const {history, source, requeue, profile} = row.dataset
   const file = source.split('/').pop().replace(/\.[^.]+$/, '.mp4')
-  editing = {id:history, retry:true, previous:requeue || defaultOutput + '/' + file}
-  openEditor(source, editing.previous, profile)
+  const path = requeue || defaultOutput + '/' + file
+  const previous = row.hasAttribute('data-completed') ? path.replace(/\.mp4$/i, ' (2).mp4') : path
+  editing = {id:history, retry:true, previous}
+  openEditor(source, previous, profile)
 }
 
 function openEditor(source, path, profile, defaultProfile) {
@@ -601,7 +603,8 @@ dialog.querySelector('form').onsubmit = async e => {
   dialog.close()
   if (job.retry) {
     showToast('Added back to the queue.')
-    navigate('queue')
+    await navigate('queue', null, 'last')
+    panel.querySelector('[data-queued]:last-child')?.scrollIntoView({block:'nearest'})
   } else load(view, null, false, $('page')?.value)
 }
 

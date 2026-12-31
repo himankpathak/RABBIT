@@ -3,10 +3,9 @@
   data-history="{{ item.trace_id }}"
   {% if not masked %}
     data-source="{{ item.source|media_path }}"
-    {% if item.label == 'Review' %}
-      data-requeue="{{ item.destination|media_path if item.destination else '' }}"
-      data-profile="{{ item.profile if item.route == 'queue' else '' }}"
-    {% endif %}
+    data-requeue="{{ item.destination|media_path if item.destination else '' }}"
+    data-profile="{{ item.profile if item.route == 'queue' else '' }}"
+    {% if item.event == 'done' %}data-completed{% endif %}
   {% endif %}
 {%- endmacro %}
 {% macro paths(item) %}

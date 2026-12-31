@@ -265,11 +265,11 @@ def dataset():
 def seed(state, db):
     active, queue, _, events = dataset()
     if os.getenv("RABBIT_DEMO_DIR") == str(state):
-        # The demo has no worker. Give reviews inert source files for the real retry checks.
+        # Give history entries inert source files for the real retry checks.
         with closing(sqlite3.connect(state / "jobs.sqlite3")) as jobs:
             worker.init_database(jobs)
         for row in events:
-            if row["event"] == "review":
+            if row["event"] in ("done", "review", "failed", "interrupted"):
                 source = state / row["source"].lstrip("/")
                 source.parent.mkdir(parents=True, exist_ok=True)
                 source.write_text("Demo placeholder")

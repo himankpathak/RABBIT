@@ -1,10 +1,10 @@
 <div id="inspector" {% if job %}{{ history_attrs(job) }}{% elif not inspecting_live and not rows %}hidden{% endif %}>
 {% if job %}
   <div class="heading">{{ outcome(job.label) }}<small>{{ job.timestamp|localtime }}</small>
-    {% if not masked and job.label == 'Review' %}
+    {% if not masked %}
     <button class="btn" data-size="sm" data-variant="outline" data-retry aria-haspopup="dialog">Add back to queue</button>
+    <button data-remove="history" data-key="{{ job.trace_id }}" aria-label="Delete from history" title="Delete from history" aria-haspopup="dialog">{{ icon('trash') }}</button>
     {% endif %}
-    {% if not masked %}<button data-remove="history" data-key="{{ job.trace_id }}" aria-label="Delete from history" title="Delete from history" aria-haspopup="dialog">{{ icon('trash') }}</button>{% endif %}
   </div>
   <h1>{{ job.source|filename }}</h1>
   {{ paths(job) }}
