@@ -313,8 +313,8 @@ def live_data(view):
         status = {}
     online = time.time() - status.get("updated", 0) < max(15, status.get("interval", g.refresh) * 4)
     current = status.get("current") if online else None
-    paths = log_paths() if view != "queue" else []
-    jobs = summaries(paths) if view not in ("logs", "queue") else []
+    paths = log_paths() if view in ("logs", "history", "detail") else []
+    jobs = summaries(paths) if view in ("history", "detail") else []
     return online, current, jobs, paths
 
 
@@ -561,8 +561,6 @@ def panel():
     revision = history_revision(jobs) if view == "history" and jobs and not masked else None
     if view in ("overview", "queue"):
         queue, pager, control, current = queue_page(view, online, current)
-        recent = max(1, min(20, g.settings["dashboard"].get("overview_history_size", 3)))
-        jobs = jobs[:recent]
     elif view == "history":
         jobs, pager, current, selected = history_page(jobs, current, selected, masked)
     active_trace = current.get("trace_id") if current else None
@@ -591,7 +589,7 @@ def panel():
             current = masked_job(current)
         if queue:
             queue = [dict(q, name=video_label(q["id"]), destination=None) for q in queue]
-        if view in ("overview", "history"):
+        if view == "history":
             jobs = [masked_job(j) for j in jobs]
         if job:
             job = masked_job(job)

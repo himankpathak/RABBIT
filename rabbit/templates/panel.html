@@ -88,7 +88,7 @@
 </div>
 {% endif %}
 {% endmacro %}
-<div data-refresh="{{ refresh }}" data-status="{{ 'Worker online' if online else 'No heartbeat' }}" data-online="{{ 1 if online else 0 }}">
+<div data-screen="{{ view }}" data-refresh="{{ refresh }}" data-status="{{ 'Worker online' if online else 'No heartbeat' }}" data-online="{{ 1 if online else 0 }}">
 {% if control %}
 {% set empty_queue = not pager.total and control in ('idle','paused') %}
 {% set can_pause = current and current.stage in ('search','encode','copy','validation') %}
@@ -228,7 +228,7 @@
 </div>
 {% endif %}
 {% if view in ('overview', 'queue') and (pager.total or (view == 'queue' and active_trace)) %}
-<div class="list">
+<div class="list" id="queue-list">
 {% if view == 'queue' and active_trace %}
   <button class="row active-job" data-stage="{{ stage }}" data-job="{{ active_trace }}" aria-expanded="{{ 'true' if inspecting_live else 'false' }}">
     <span class="info">{{ active_summary() }}</span>
@@ -280,20 +280,7 @@
 </div>
 {% endif %}
 {% if view == 'queue' and not control %}<p class="empty">Waiting for the worker. Check the RABBIT container logs.</p>{% endif %}
-{% if view == 'overview' %}
-<div class="heading"><h2>Recent jobs</h2><button data-view="history">View all {{ icon('chev') }}</button></div>
-<div class="list">
-{% for j in jobs %}
-  <button class="row" data-job="{{ j.trace_id }}" {{ history_attrs(j) }}>
-    <span class="info"><span class="title" title="{{ j.source|filename }}">{{ j.source|filename }}</span>{% if not masked %}<small class="path" title="{{ j.source|media_path }}">{{ j.source|media_path }}</small>{% endif %}<small>{{ j.timestamp|localtime }}</small></span>
-    {{ outcome(j.label) }}
-    <span class="duration">{{ j.elapsed_seconds|duration }}</span>
-    <span class="saving">{% if j.saved_bytes is number %}{{ j.saved_bytes|abs|size }} {{ 'less' if j.saved_bytes >= 0 else 'more' }}{% else %}N/A{% endif %}</span>
-    {{ icon('chev') }}
-  </button>
-{% else %}<p class="empty">No recent jobs.</p>{% endfor %}
-</div>
-{% elif view == 'history' %}
+{% if view == 'history' %}
 <div class="history">
   <aside>
     <div class="heading" id="history-heading">
@@ -307,7 +294,7 @@
     <div id="results">
       <small id="count" aria-live="polite">{% if pager.total %}{{ pager.first }}–{{ pager.last }} of {{ pager.total }}{% elif current %}1 active{% else %}0 jobs{% endif %}</small>
       {{ controls() }}
-      <div id="jobs"><div class="job-rows">
+      <div id="jobs">
       {% if current %}
         <button data-stage="{{ stage }}" data-job="{{ active_trace }}" {% if inspecting_live %}aria-current="true"{% endif %}>
           {{ active_summary() }}
@@ -322,7 +309,7 @@
       {% if not jobs and not current %}
         <p id="empty" class="empty">{{ 'No matching jobs.' if request.args.get('q') or request.args.get('outcome') else 'No jobs recorded yet.' }}</p>
       {% endif %}
-      </div></div>
+      </div>
     </div>
   </aside>
   <section id="details">

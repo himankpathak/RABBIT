@@ -44,7 +44,7 @@ function queueControls() {
   const selected = new Map()
   const rows = root => [...root.querySelectorAll('[data-queued]')]
   const ref = row => ({id:row.dataset.queued, added:Number(row.dataset.added)})
-  let lastChecked, menuScroll, trigger, dragging, dropRow
+  let lastChecked, trigger, dragging, dropRow
 
   function render(root = panel) {
     const bar = root.querySelector('.selection')
@@ -141,7 +141,6 @@ function queueControls() {
   function openMenu(button, populate, x, y) {
     closeMenu()
     populate()
-    menuScroll = scrollY
     trigger = button
     if (button.getAttribute('aria-controls') === menu.id) trigger.setAttribute('aria-expanded', 'true')
     const rect = button.getBoundingClientRect()
@@ -221,9 +220,9 @@ function queueControls() {
   }
   window.addEventListener('resize', closeMenu)
   window.addEventListener('blur', closeMenu)
-  window.addEventListener('scroll', () => {
-    if (!menu.hidden && scrollY !== menuScroll) closeMenu()
-  })
+  panel.addEventListener('scroll', () => {
+    if (!menu.hidden) closeMenu()
+  }, true)
 
   function markDrop(row, side) {
     if (dropRow) delete dropRow.dataset.drop
@@ -293,7 +292,7 @@ const queueOrder = queueControls()
 let changingQueue = false
 let masked = true
 function privacy(hide) {
-  const page = $('page')?.value
+  const page = document.querySelector('.history.inspecting') ? null : $('page')?.value
   masked = hide
   closeImport()
   closeSettings()
@@ -393,7 +392,15 @@ async function load(page, job, refresh = false, pageNumber) {
       })
     } else {
       const focus = panel.contains(document.activeElement) ? document.activeElement.dataset : null
+      const offsets = new Map()
+      if (refresh) {
+        for (const selector of ['[data-screen]', '[data-screen=overview] article', '#queue-list', '[data-screen=logs] .journal']) {
+          const top = panel.querySelector(selector)?.scrollTop
+          if (top) offsets.set(selector, top)
+        }
+      }
       panel.replaceChildren(fragment.content)
+      for (const [selector, top] of offsets) panel.querySelector(selector)?.scrollTo(0, top)
       if (focus && refresh) {
         const key = ['edit','job','view','action','key'].find(k => focus[k])
         if (key) panel.querySelector('[data-' + key + '="' + CSS.escape(focus[key]) + '"]')?.focus({preventScroll:true})
@@ -411,7 +418,8 @@ async function load(page, job, refresh = false, pageNumber) {
       const target = $(focused)
       if (target) (target.disabled ? $('page') : target)?.focus({preventScroll:true})
     }
-    if (job && !refresh && !pageNumber) document.querySelector('.history')?.classList.add('inspecting')
+    if (!refresh && $('details')) $('details').scrollTop = 0
+    if (!refresh) document.querySelector('.history')?.classList.toggle('inspecting', Boolean(job && !pageNumber))
     document.querySelectorAll('nav a').forEach(b => {
       if (view === b.dataset.view) b.setAttribute('aria-current', 'page')
       else b.removeAttribute('aria-current')
@@ -540,7 +548,6 @@ document.addEventListener('click', e => {
       const open = b.getAttribute('aria-expanded') === 'true'
       load('queue', open ? null : b.dataset.job, false, $('page')?.value || 1)
     } else if (view === 'history') load('detail', b.dataset.job)
-    else navigate('history', b.dataset.job)
   }
   if (b.id === 'back') document.querySelector('.history').classList.remove('inspecting')
   if (!masked && b.hasAttribute('data-retry')) retryJob(b.closest('[data-history]'))

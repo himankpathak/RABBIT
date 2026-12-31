@@ -34,7 +34,7 @@ class DashboardTests(unittest.TestCase):
             )
         )
         self.enterContext(
-            patch.dict(web.config["dashboard"], page_size=10, overview_queue_size=5, overview_history_size=3)
+            patch.dict(web.config["dashboard"], page_size=10, overview_queue_size=5)
         )
         self.client = web.app.test_client()
         self.assertEqual(sign_in(self.client, *self.auth).status_code, 303)
@@ -142,7 +142,6 @@ class DashboardTests(unittest.TestCase):
             "elapsed_seconds": 1,
         }
         (self.root / "encoder-2026-01-02.jsonl").write_text(json.dumps(entry))
-        self.assertIn("2026-01-01 · 18:03 PST", self.panel("live=1"))
         history = self.panel("view=history&live=1")
         self.assertIn("01-01 18:03", history)
         self.assertIn("2026-01-01 · 18:03 PST", history)
@@ -337,7 +336,8 @@ class DashboardTests(unittest.TestCase):
         (self.dash / "status.json").write_text(json.dumps({"updated": time.time()}))
         overview = self.panel("live=1")
         self.assertEqual(overview.count("data-edit="), 5)
-        self.assertEqual(overview.count('class="row" data-job='), 3)
+        self.assertIn("Wild Coast S01E11", overview)
+        self.assertNotIn("Wild Coast S01E01", overview)
         self.assertIn('class="count">50<', overview)
         queue_last = self.panel("view=queue&live=1&page=99")
         self.assertNotIn("Worker logs", queue_last)
@@ -347,6 +347,7 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn('data-edit="queue-0"', queue_last)
         history = self.panel("view=history&live=1")
         self.assertIn("1–10 of 200", history)
+        self.assertIn("Wild Coast S01E01", history)
         for path in ("/library/Series/Wild", "/output/Wild"):
             self.assertIn("1–10 of 10", self.panel(f"view=history&live=1&q={path}"))
             self.assertIn("No matching jobs", self.panel(f"view=history&q={path}"))
@@ -533,7 +534,7 @@ class DashboardTests(unittest.TestCase):
             dict(job, event="failed", job_id="key"),
         ]
         (self.root / "encoder-2026-01-01.jsonl").write_text("\n".join(map(json.dumps, rows)))
-        for view in ("overview", "history", "detail&job=trace", "logs"):
+        for view in ("history", "detail&job=trace", "logs"):
             with self.subTest(view=view):
                 html = self.panel("view=" + view)
                 self.assertIn(web.video_label("key"), html)

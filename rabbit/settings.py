@@ -17,6 +17,8 @@ def _merge(base, overrides, section=""):
     """Merge tables recursively. Lists are replaced as a unit."""
     for name, value in overrides.items():
         key = f"{section}.{name}" if section else name
+        if key == "dashboard.overview_history_size":
+            continue  # Older overrides may still set the removed Recent jobs list size.
         if name in base:
             expected = type(base[name])
         elif section == "watch.folders":

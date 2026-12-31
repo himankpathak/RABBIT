@@ -113,4 +113,3 @@ hevc = [2000, 5000, 95, 95, 95]
 refresh_seconds = 2       # Seconds between worker status updates and dashboard refreshes.
 page_size = 10            # Show this many rows per page in Queue and History (1–100).
 overview_queue_size = 5   # Show this many upcoming files on Overview (1–20).
-overview_history_size = 3 # Show this many recent results on Overview (1–20).

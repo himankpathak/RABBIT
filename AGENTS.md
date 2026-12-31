@@ -15,9 +15,10 @@ RABBIT runs a Python worker and a Flask dashboard in one container. The dashboar
 - Render HTML with Flask and Jinja in `rabbit/templates/`. Reuse macros and partials for components that appear on several pages.
 - Use Basecoat for controls. Its bundled stylesheet includes Tailwind CSS. Only use utility classes that the bundle contains. Put custom styles in `rabbit/static/app.css` and leave the vendor file unchanged.
 - Use Flexbox for new layouts. Set spacing with `gap`, let controls wrap on narrow screens and give flexible text containers `min-width: 0` so long filenames fit.
+- Keep the dashboard within the viewport. Scroll long lists and details inside their panels. Switching History jobs or expanding logs must keep the header and job list in place.
 - Reuse the existing theme variables and SVG icons. Give icon buttons accessible names and keep keyboard focus visible.
 - Keep interactions in plain JavaScript in `rabbit/static/app.js`. Preserve selections, open logs, scroll position and unsaved input during automatic refreshes.
-- Try the affected workflow on narrow and wide screens, in both themes and with filenames hidden. Include empty queues and long filenames when relevant.
+- Try the affected workflow on wide, narrow and short screens, in both themes and with filenames hidden. Check for clipped controls, page jumps and lost scroll positions after a refresh. Include empty queues and long filenames when relevant.
 - For every UI change, include a screenshot or GIF of the change in the pull request summary. Use demo data to keep private filenames and paths out of the capture.
 
 ## Protect the library
