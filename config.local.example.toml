@@ -9,6 +9,7 @@
 # remove_tags = ["title", "comment", "comments", "description"]
 
 [encode]
+# min_input_video_kbps = 2500  # Skip grain and CRF searches below 2,500 kbps. Metadata cleanup still applies.
 # pixel_format = "yuv420p"  # Use 8-bit AV1.
 # baseline_vmaf = 98        # Ask for a closer match to the source.
 # downscale_4k_to_1080p = true

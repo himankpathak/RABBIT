@@ -40,6 +40,7 @@ overhead_percent = 1               # Allow this % of the input size for the MP4 
 [encode]
 enabled = true              # Set false to skip AV1 encoding and copy compatible SDR streams.
 codecs = ["h264", "hevc"]   # Use FFprobe codec names. RABBIT copies other compatible video formats.
+min_input_video_kbps = 0    # Copy videos below this bitrate without sampling. 0 disables the cutoff.
 # Set true to scale eligible 4K encodes to 1920 pixels on the long edge and keep the aspect ratio.
 # The source must be 3840–4096 pixels on the long edge and at most 2160 on the short edge.
 # A stream copy always keeps the original size and bit depth.

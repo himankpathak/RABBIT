@@ -46,6 +46,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_average_limit_and_ordered_targets(self):
         config = worker.load_config(self.args)
+        self.assertEqual(config["encode"]["min_input_video_kbps"], 0)
         self.assertEqual(config["encode"]["max_average_video_kbps"], 10000)
         self.assertEqual(config["encode"]["max_video_kbps"], 0)
         self.assertEqual(config["encode"]["bitrate_vmaf_targets"], [96, 95])
@@ -57,6 +58,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(local["max_average_video_kbps"], 5000)
         self.assertEqual(local["bitrate_vmaf_targets"], [96.5, 96, 95.5, 95])
         for invalid in (
+            "min_input_video_kbps=-1",
+            "min_input_video_kbps=true",
             "max_average_video_kbps=-1",
             "max_average_video_kbps=true",
             "bitrate_vmaf_targets=[97]",

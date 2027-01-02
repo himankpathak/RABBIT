@@ -161,6 +161,8 @@ def build(rows, job, masked):
                     "no CRF met quality and size constraints": "No CRF met the quality and size limits",
                     "insufficient whole-file savings": "Estimated savings were too low",
                 }.get(reason, None if masked else reason)
+                if reason == "below minimum input video bitrate":
+                    explanation = f"Input video below {row['min_input_video_kbps']:,} kbps"
                 add("Passthrough", explanation, tone="Passthrough")
         elif kind == "suspended":
             add("Paused")

@@ -175,9 +175,10 @@ def validate(config):
     limit = e.get("max_video_kbps", 0)
     if type(limit) is not int or not 0 <= limit <= 100_000:
         raise ValueError("max_video_kbps must be an integer from 0 to 100000")
-    average = e.get("max_average_video_kbps", 0)
-    if type(average) is not int or average < 0:
-        raise ValueError("max_average_video_kbps must be a nonnegative integer")
+    for key in ("min_input_video_kbps", "max_average_video_kbps"):
+        rate = e.get(key, 0)
+        if type(rate) is not int or rate < 0:
+            raise ValueError(f"{key} must be a nonnegative integer")
     previous = e["baseline_vmaf"]
     for target in e.get("bitrate_vmaf_targets", []):
         if type(target) not in (int, float) or not 0 < target < previous:

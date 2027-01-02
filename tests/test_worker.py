@@ -269,6 +269,49 @@ class Decisions(unittest.TestCase):
         self.assertIsNone(rate)
         self.assertEqual(retained, 9950000)
 
+    def test_low_bitrate_passthrough_still_requires_clean_metadata(self):
+        self.e.update(min_input_video_kbps=2500, downscale_4k_to_1080p=True)
+        self.cfg["media"].update(remove_tags=["title"], verify_decode=False)
+        self.video.update(width=3840, height=2160, bit_rate="2400000")
+        self.info["streams"].append({"codec_type": "audio", "codec_name": "aac", "bit_rate": "384000"})
+        self.info.update(chapters=[], format={"duration": 40, "size": 14_000_000})
+        dirty = dict(self.info, format=dict(self.info["format"], tags={"title": "Old title"}))
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("rabbit.media.probe", side_effect=[dirty, dirty, dirty, self.info]),
+            patch("rabbit.grain.suggest", side_effect=AssertionError("unexpected grain check")),
+            patch("rabbit.policy.search", side_effect=AssertionError("unexpected CRF search")),
+            patch("rabbit.media.run", side_effect=lambda *args: args[-1].write_bytes(b"copy")),
+        ):
+            root = Path(folder)
+            src, dest = root / "input.mkv", root / "output.mp4"
+            src.write_bytes(b"original")
+            metrics = {}
+            with worker.lock_staging(root):
+                with self.assertRaisesRegex(media.Review, "Unwanted metadata"):
+                    worker.process(src, dest, worker.stamp(src), self.cfg, root, False)
+                self.assertFalse(dest.exists())
+                worker.process(src, dest, worker.stamp(src), self.cfg, root, False, metrics)
+            self.assertEqual(dest.read_bytes(), b"copy")
+            self.assertEqual(src.read_bytes(), b"original")
+            self.assertEqual(metrics["action"], "copy")
+            self.assertEqual(metrics["video_kbps"], 2400)
+            self.assertEqual(metrics["output_height"], 2160)
+            self.assertEqual(metrics["metadata_checked"], ["title"])
+
+    @patch("rabbit.policy.search")
+    def test_input_minimum_allows_equal_and_unknown_rates(self, search):
+        self.e["min_input_video_kbps"] = 2500
+        search.return_value = self.prediction(97, 1000)
+        self.info["format"]["size"] = 6_250_000
+        self.video["bit_rate"] = "2500000"
+        self.assertEqual(policy.decide(None, self.info, self.cfg, None)[0], 23)
+        del self.video["bit_rate"]
+        self.assertEqual(policy.decide(None, self.info, self.cfg, None)[0], 23)
+        self.cfg["media"]["packet_scan"] = True
+        with patch("rabbit.media.packet_bytes", return_value=6_000_000):
+            self.assertIsNone(policy.decide(None, self.info, self.cfg, None)[0])
+
     def test_hdr_and_subtitles(self):
         self.video["color_transfer"] = "smpte2084"
         with self.assertRaises(media.Review):

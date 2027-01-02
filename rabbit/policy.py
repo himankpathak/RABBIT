@@ -286,6 +286,10 @@ def can_encode(v, e):
     )
 
 
+def below_input_minimum(kbps, encode):
+    return kbps is not None and kbps < encode.get("min_input_video_kbps", 0)
+
+
 def grain_skip_reason(info, config, preview):
     detection = config.get("grain_detection", {})
     if detection.get("mode", "off") == "off":
@@ -307,7 +311,15 @@ def tune_job(path, info, config, temp, metrics, *, preview=False):
     e = config["encode"].copy()
     name = e["profile"]
     route = config.get("route", "default")
-    if reason := grain_skip_reason(info, config, preview):
+    reason = grain_skip_reason(info, config, preview)
+    if not reason and not preview and e.get("min_input_video_kbps"):
+        # Reuse the measurement in decide() so packet_scan reads the source only once.
+        stage("bitrate")
+        budget = media.budget(path, info, media.main_video(info), config["media"])
+        config = {**config, "input_budget": budget}
+        if below_input_minimum(budget[0], e):
+            reason = "below minimum input video bitrate"
+    if reason:
         metrics["grain_skipped"] = reason
     else:
         stage("grain_detection")
@@ -364,6 +376,18 @@ def decide(path, info, config, temp, metrics=None):
         if rate := media.stream_rate(v):
             metrics["video_kbps"] = rate / 1000
         return None, "encoding disabled or outside supported encode formats", None
+    stage("bitrate")
+    kbps, retained = config.get("input_budget") or media.budget(path, info, v, config["media"])
+    metrics.update(video_kbps=kbps, estimated_retained_bytes=round(retained))
+    total = int(info["format"]["size"])
+    if not kbps and 0 < retained < total:
+        metrics["estimated_input_video_kbps"] = media.video_kbps(
+            total - retained, metrics["video_seconds"]
+        )
+    log.info("Video kbps=%s estimated retained %s", kbps or "unknown", history.size(retained))
+    if below_input_minimum(kbps, e):
+        metrics["min_input_video_kbps"] = e["min_input_video_kbps"]
+        return None, "below minimum input video bitrate", None
     metrics["encode_bit_depth"] = 10 if e["pixel_format"] == "yuv420p10le" else 8
     metrics["keyint_frames"] = media.keyframes(info, e)
     scale = media.plan_scale(v, e)
@@ -377,15 +401,6 @@ def decide(path, info, config, temp, metrics=None):
             search_width=scale.width,
             search_height=scale.height,
         )
-    stage("bitrate")
-    kbps, retained = media.budget(path, info, v, config["media"])
-    metrics.update(video_kbps=kbps, estimated_retained_bytes=round(retained))
-    total = int(info["format"]["size"])
-    if not kbps and 0 < retained < total:
-        metrics["estimated_input_video_kbps"] = media.video_kbps(
-            total - retained, metrics["video_seconds"]
-        )
-    log.info("Video kbps=%s estimated retained %s", kbps or "unknown", history.size(retained))
     base = e["baseline_vmaf"]
     metrics["max_video_kbps"] = e.get("max_video_kbps", 0)
     average_limit = e.get("max_average_video_kbps", 0)

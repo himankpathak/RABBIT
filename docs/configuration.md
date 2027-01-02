@@ -152,6 +152,12 @@ Bit depth and scaling apply only to AV1 encodes. A stream copy keeps the origina
 
 A higher CRF usually gives a smaller file and less detail. VMAF measures similarity on the sampled clips. A high mean can hide a poor result in one scene. When downscaling, RABBIT compares with a downscaled reference, so VMAF excludes detail lost during resizing.
 
+### Skip low-bitrate inputs
+
+Set `min_input_video_kbps = 2500` under `[encode]` to copy videos below 2,500 kbps without grain detection, CRF search or resizing. The default is `0`, which disables this check. Only the primary video stream counts. At exactly 2,500 kbps or when the bitrate is unknown, the normal rules apply.
+
+Passthrough keeps the original streams and still applies [metadata cleanup](#metadata-cleanup) and output validation. RABBIT ignores file-size estimates for this cutoff. To measure missing video bitrates, enable `packet_scan` under `[media]`.
+
 ### Limit average video bitrate
 
 These are the defaults in `[encode]`.
