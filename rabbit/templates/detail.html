@@ -1,4 +1,4 @@
-<div id="inspector" {% if job %}{{ history_attrs(job) }}{% elif not inspecting_live and not rows %}hidden{% endif %}>
+<div id="inspector" {% if job %}{{ history_attrs(job) }}{% else %}hidden{% endif %}>
 {% if job %}
   <div class="heading">{{ outcome(job.label) }}<small>{{ job.timestamp|localtime }}</small>
     {% if not masked %}
@@ -38,11 +38,6 @@
     {% endfor %}
   </div>
   {% endif %}
-{% elif inspecting_live %}
-  <div data-stage="{{ stage }}">
-    <h1>{{ current.source|filename }}</h1>{{ paths(current) }}
-    {{ live_status() }}
-  </div>
-{% endif %}
 {% include 'events.html' %}
+{% endif %}
 </div>

@@ -46,7 +46,7 @@ If a video fails or needs review, check History and the reports in `/errors`. Th
 
 ## Dashboard
 
-The dashboard updates automatically as jobs progress. Choose **View log** on Overview to open the active video in Queue. You can also select it in History to follow its progress and events.
+The dashboard updates automatically as jobs progress. Choose **View log** on Overview to open the active video in Queue. The job appears in History when it ends.
 
 In **Queue**, show filenames to drag waiting files into order. Right-click a file or tap its handle to move it to the top or bottom. To change several files at once, check their boxes and choose **Move** or **Remove** above the list. Use **Edit job** to change a file’s destination or encoding profile.
 

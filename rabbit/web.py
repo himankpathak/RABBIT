@@ -407,14 +407,14 @@ async def updates(request: Request):
 
 def live_data(request, view):
     online, current, _ = worker_status(request.state.settings["dashboard"]["refresh_seconds"])
+    if view not in ("overview", "queue"):
+        current = None
     paths = log_paths() if view in ("logs", "history", "detail") else []
     jobs = summaries(paths) if view in ("history", "detail") else []
     return online, current, jobs, paths
 
 
-def history_page(request, jobs, current, selected, masked):
-    if current and any(job["trace_id"] == current["trace_id"] for job in jobs):
-        current = None
+def history_page(request, jobs, selected, masked):
     query = request.query_params.get("q", "").strip().casefold()
     outcome = request.query_params.get("outcome")
 
@@ -433,8 +433,6 @@ def history_page(request, jobs, current, selected, masked):
             if (not outcome or job["label"] == outcome)
             and (not query or query in display_name(job).casefold())
         ]
-        if current and (outcome or query not in display_name(current).casefold()):
-            current = None
     page = None
     if selected:
         for index, job in enumerate(jobs):
@@ -444,12 +442,8 @@ def history_page(request, jobs, current, selected, masked):
     pager = pagination(request, len(jobs), size=request.state.page_size, page=page)
     jobs = jobs[pager["offset"] : pager["last"]]
     if page is None:
-        prefer_live = not selected and pager["page"] == 1
-        if current and (prefer_live or selected == current["trace_id"] or not jobs):
-            selected = current["trace_id"]
-        else:
-            selected = jobs[0]["trace_id"] if jobs else None
-    return jobs, pager, current, selected
+        selected = jobs[0]["trace_id"] if jobs else None
+    return jobs, pager, selected
 
 
 def history_bitrates(job):
@@ -676,7 +670,7 @@ def panel(request: Request):
     if view in ("overview", "queue"):
         queue, pager, control, current = queue_page(request, view, online, current)
     elif view == "history":
-        jobs, pager, current, selected = history_page(request, jobs, current, selected, masked)
+        jobs, pager, selected = history_page(request, jobs, selected, masked)
     active_trace = current.get("trace_id") if current else None
     inspecting_live = bool(selected and active_trace == selected)
     job = next((r for r in jobs if r["trace_id"] == selected), None)

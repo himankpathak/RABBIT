@@ -188,7 +188,7 @@ function queueControls() {
     const row = e.target.closest('[data-queued]')
     const job = e.target.closest('[data-history]')
     const waiting = e.target.closest('.row')?.querySelector('[data-edit]')
-    const active = e.target.closest('.active-job, article[data-stage], #jobs [data-stage][data-job]')
+    const active = e.target.closest('.active-job, article[data-stage]')
     const show = (target, populate) => openMenu(target, populate, e.clientX || undefined, e.clientY || undefined)
     if (row) return show(row.querySelector('.grip'), () => queueActions(row))
     if (job) return show(job, () => historyActions(job))

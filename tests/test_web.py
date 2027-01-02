@@ -331,17 +331,17 @@ class DashboardTests(unittest.TestCase):
         log = self.root / "encoder-2026-01-01.jsonl"
         event = dict(job, timestamp="2026-01-01T00:00:00Z", event="started", message="private log")
         log.write_text(json.dumps(event) + "\n")
-        for view in ("queue", "history"):
-            query = f"view={view}&job=live-trace"
-            live = self.panel(query + "&live=1")
-            self.assertIn('data-job="live-trace"', live)
-            self.assertIn("25%", live)
-            self.assertIn("private log", live)
-            masked = self.panel(query)
-            self.assertIn(web.video_label("id"), masked)
-            self.assertNotIn("private", masked)
-        self.assertNotIn("live-trace", self.panel("view=history&outcome=Failed"))
-        self.assertNotIn("live-trace", self.panel("view=history&live=1&q=other"))
+        query = "view=queue&job=live-trace"
+        live = self.panel(query + "&live=1")
+        self.assertIn('data-job="live-trace"', live)
+        self.assertIn("25%", live)
+        self.assertIn("private log", live)
+        masked = self.panel(query)
+        self.assertIn(web.video_label("id"), masked)
+        self.assertNotIn("private", masked)
+        for view in ("history", "detail"):
+            self.assertNotIn("private log", self.panel(f"view={view}&job=live-trace&live=1"))
+        self.assertIn("0 jobs", self.panel("view=history"))
 
         with log.open("a") as stream:
             print(json.dumps(dict(event, event="done", action="encode", output_bytes=300)), file=stream)
@@ -350,6 +350,25 @@ class DashboardTests(unittest.TestCase):
         history = self.panel("view=history&job=live-trace&live=1")
         self.assertEqual(history.count('data-job="live-trace"'), 1)
         self.assertIn('data-remove="history"', history)
+
+    def test_history_pages_keep_previous_attempts_separate_during_a_rerun(self):
+        self.enterContext(patch.dict(web.config["dashboard"], page_size=1))
+        video = dict(job_id="same-file", source="/library/Shows/Coast.mkv", profile="live")
+        active = dict(video, trace_id="current", stage="search", started=time.time())
+        (self.dash / "status.json").write_text(json.dumps({"updated": time.time(), "current": active}))
+        with (self.root / "encoder-2026-01-01.jsonl").open("w") as log:
+            for trace, crf in (("first", 22), ("second", 29)):
+                run = dict(video, trace_id=trace, action="encode", crf=crf, message="test")
+                print(json.dumps(dict(run, event="decision")), file=log)
+                print(json.dumps(dict(run, event="done")), file=log)
+
+        for live in (0, 1):
+            query = f"view=history&live={live}"
+            for page, expected, other in ((1, 29, 22), (2, 22, 29)):
+                result = self.panel(f"{query}&page={page}")
+                self.assertNotIn("Finding CRF", result)
+                self.assertIn(f"Encoding AV1 at CRF {expected}", result)
+                self.assertNotIn(f"Encoding AV1 at CRF {other}", result)
 
     def test_large_queue_and_history(self):
         queue = self.enterContext(closing(monitor.open_queue(self.root)))
