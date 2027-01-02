@@ -30,7 +30,7 @@ Open [localhost:8600](http://127.0.0.1:8600) and sign in with your password. The
 2. Browse to a folder under `/library`. Check individual videos or choose **Use entire folder**, then choose where to save them.
 3. Select **Preview scan**, check the output paths, then queue the files.
 
-Scan again when you add new videos. RABBIT skips files already queued or completed.
+The input picker reopens in the last folder you browsed or previewed in this browser. You can queue a video again if you moved or deleted its output, or choose a different output folder. RABBIT skips files already in the queue and never overwrites an existing file.
 
 ## How it works
 
@@ -60,7 +60,7 @@ To run any job again, show filenames in History and choose **Add back to queue**
 
 Right-click a job for actions specific to that file. Right-click the page background for shortcuts. Hold Shift while right-clicking to open the browser menu.
 
-Select a job to delete its history entry, or choose **Clear history** to remove all entries across all pages. Both actions keep your videos and worker logs. RABBIT still skips completed files on the next scan.
+To keep history through a particular job, show filenames, right-click that job and choose **Clear newer history**. This removes later entries across all pages, including jobs hidden by filters. You can also delete one entry or choose **Clear history** to remove them all. Your videos and worker logs stay intact.
 
 Keep `/state` between upgrades to preserve the queue, history and logs.
 

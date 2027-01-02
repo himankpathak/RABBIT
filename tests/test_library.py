@@ -470,7 +470,7 @@ class LibraryTests(unittest.TestCase):
             )
             self.assertEqual(process.call_args.args[3]["encode"]["profile"], "anime")
         result = self.post("preview").json()
-        self.assertEqual((result["count"], result["completed"]), (1, 1))
+        self.assertEqual((result["count"], result["completed"]), (2, 1))
         self.assertTrue(self.file.exists())
 
     def test_flat_recursive_conflicts_and_existing_outputs(self):
@@ -617,7 +617,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertTrue(self.work())
             failed, previous = web.summaries(web.log_paths())
             self.assertEqual((failed["event"], previous), ("failed", original))
-            self.assertEqual(self.post("preview").json()["completed"], 1)
+            self.assertEqual(self.post("preview").json()["existing"], 1)
             self.assertEqual(requeue(failed, second.name), 204)
             self.assertTrue(self.work())
             self.assertFalse(self.work())
@@ -626,29 +626,36 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.file.read_text(), "placeholder")
         self.assertEqual([j["event"] for j in web.summaries(web.log_paths())], ["done", "failed", "done"])
 
-    def test_publish_then_rescan_and_admit_only_new_files(self):
+    def test_rescan_checks_the_destination_and_can_recreate_a_deleted_output(self):
+        self.cfg["encode"]["max_average_video_kbps"] = 0
         self.add(prefix="Archive")
+        output = self.output / "Archive/Café/One.mp4"
 
-        def copy(src, dest, *args, **kwargs):
-            dest.write_bytes(src.read_bytes())
+        def encode(src, dest, *args, **kwargs):
+            dest.write_bytes(b"encoded")
 
         with (
             worker.lock_staging(self.output),
             patch("rabbit.media.probe"),
             patch("rabbit.policy.tune_job", side_effect=lambda path, info, cfg, *_: cfg),
-            patch("rabbit.policy.decide", return_value=(None, "copy", None)),
-            patch("rabbit.media.mux", side_effect=copy),
+            patch("rabbit.policy.decide", return_value=(24, "encode", None)),
+            patch("rabbit.media.mux", side_effect=encode),
             patch("rabbit.media.validate"),
         ):
             self.assertTrue(self.work())
-        self.assertEqual(
-            (self.output / "Archive/Café/One.mp4").read_bytes(), self.file.read_bytes()
-        )
-        self.fixture("Shows/New.mp4")
-        self.assertFalse(self.work())
-        result = self.add()
-        self.assertEqual(result["examples"], ["New.mp4"])
-        self.assertEqual(result["completed"], 1)
+            self.restart()
+            blocked = self.post("preview", prefix="Archive").json()
+            self.assertEqual((blocked["count"], blocked["existing"]), (0, 1))
+            other = self.post("preview", profile="anime").json()
+            self.assertEqual((other["count"], other["completed"], other["same_settings"]), (1, 1, 0))
+
+            output.unlink()
+            result = self.add(prefix="Archive")
+            self.assertEqual((result["count"], result["same_settings"]), (1, 1))
+            self.assertTrue(self.work())
+            self.assertFalse(self.work())
+        self.assertEqual(output.read_bytes(), b"encoded")
+        self.assertEqual(self.file.read_text(), "placeholder")
 
     def test_root_can_be_browsed_but_never_imported(self):
         self.assertEqual(self.post("browse", folder="").status_code, 200)

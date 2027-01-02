@@ -53,14 +53,17 @@ class PublicationError(RuntimeError):
 def init_database(db):
     db.execute(
         "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, path TEXT, status TEXT, "
-        "attempts INTEGER, updated REAL, error TEXT, completed INTEGER NOT NULL DEFAULT 0)"
+        "attempts INTEGER, updated REAL, error TEXT, completed INTEGER NOT NULL DEFAULT 0, "
+        "encoding_signature TEXT)"
     )
-    # A failed rerun must not make a previously completed input eligible for folder scans.
-    if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='completed'").fetchone():
+    columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+    if "completed" not in columns:
         with db:
             db.execute("BEGIN")
             db.execute("ALTER TABLE jobs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
             db.execute("UPDATE jobs SET completed=1 WHERE status='done'")
+    if "encoding_signature" not in columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN encoding_signature TEXT")
     db.execute(
         "CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT)"
     )
@@ -84,19 +87,24 @@ def record(db, key, path, status, attempts, error):
                 published = json.loads(row[0])
                 if published["job"]["job_id"] == key:
                     db.execute(
+                        "UPDATE jobs SET encoding_signature=? WHERE id=?",
+                        (published.get("encoding_signature"), key),
+                    )
+                    db.execute(
                         "INSERT OR REPLACE INTO outputs VALUES (?,?,?)",
                         (published["job"]["destination"], *published["output_stamp"][:2]),
                     )
                     db.execute("DELETE FROM publication WHERE id=1")
 
 
-def prepare(db, tmp, signature, job, metrics, started):
+def prepare(db, tmp, signature, job, metrics, started, *, encoding_signature=None):
     # Commit the proof of validation before making the output visible.
     with tmp.open("rb") as stream:
         os.fsync(stream.fileno())
     data = json.dumps(
         {
             "job": job,
+            "encoding_signature": encoding_signature,
             "metrics": metrics,
             "elapsed_seconds": round(time.monotonic() - started, 3),
             "input_stamp": signature,
@@ -235,6 +243,7 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
     info = media.probe(path, m)
     log.debug("Source %s", info)
     stage("analysis")
+    requested = config
     with tempfile.TemporaryDirectory(dir=state) as samples:
         config = policy.tune_job(path, info, config, samples, metrics)
         stage("analysis")
@@ -325,7 +334,13 @@ def process(path, dest, signature, config, state, dry, metrics=None, *, journal=
         )
         if journal is not None:
             db, job, started = journal
-            prepare(db, tmp, signature, job, metrics, started)
+            encoding_signature = None
+            if crf is not None:
+                encoding_signature = library.encoding_signature(
+                    requested, requested["encode"]["profile"],
+                    automatic=requested.get("route", "default") == "default",
+                )
+            prepare(db, tmp, signature, job, metrics, started, encoding_signature=encoding_signature)
             prepared = True
             if path.is_symlink() or stamp(path) != signature:
                 raise PublicationError("Input changed during publication")
@@ -483,9 +498,9 @@ def scan(args, cfg, db, seen, queue=None):
             row = None
         if row and not args.dry_run:
             status, attempts, updated, completed = row
-            if completed:
+            if completed and (not args.once or os.path.lexists(dest)):
                 continue
-            if args.retry:
+            if status == "done" or args.retry:
                 attempts = 0
             elif status == "review" or attempts >= w["max_attempts"]:
                 failed += 1

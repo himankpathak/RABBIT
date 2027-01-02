@@ -93,7 +93,11 @@ Finish the queue before changing mount points, including a move from `/watch` to
 
 ### Rescans and edits
 
-RABBIT skips hidden files, symbolic links, its selected output folder, state and error directories, empty files, unchanged completed inputs and known results. It never overwrites existing files. If two videos would both become `One.mp4`, the scan skips both. Keep subfolders or queue them with different destinations.
+**Add videos** lets you queue the same source again. If the output already exists, choose another output folder or move the existing file. You can keep the old job in History.
+
+The preview flags files RABBIT has processed before. It shows a settings match when the last successful encode used the same profile and encoding settings. Older jobs and passthroughs get a general notice.
+
+RABBIT skips hidden files, symbolic links, its selected output folder, state and error directories, empty files, queued inputs and known results. It never overwrites existing files. If two videos would both become `One.mp4`, the scan skips both. Keep subfolders or queue them with different destinations.
 
 In **Queue**, choose **Edit job** to browse to another folder, type a full MP4 path or change the profile before a job starts. Pause the queue first if you need time. Restarting keeps the queue, edits and queue pause state.
 

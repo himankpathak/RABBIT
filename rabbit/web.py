@@ -198,9 +198,9 @@ def records(path):
                 yield row
 
 
-def history_revision(jobs):
+def history_revision(trace_ids):
     # Clear only the history that was present when the user opened the confirmation.
-    return hashlib.sha256(json.dumps([j["trace_id"] for j in jobs]).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(trace_ids).encode()).hexdigest()
 
 
 def logged_jobs(paths):
@@ -243,17 +243,23 @@ def summaries(paths):
         return [job for job in logged_jobs(paths) if job["trace_id"] not in deleted]
 
 
-def remove_history(paths, kind, key):
+def remove_history(paths, kind, key, revision=None):
     # Keep the worker log and the completed-file registry intact.
     with _lock:
         jobs = logged_jobs(paths)
         deleted = deleted_traces()
-        visible = [job for job in jobs if job["trace_id"] not in deleted]
-        if kind == "all":
-            if not visible or history_revision(visible) != key:
+        visible = [job["trace_id"] for job in jobs if job["trace_id"] not in deleted]
+        if kind in ("all", "after"):
+            expected = key if kind == "all" else revision
+            if not visible or history_revision(visible) != expected:
                 raise ValueError("History changed. Refresh and try again.")
-            deleted.update(job["trace_id"] for job in visible)
-        elif any(job["trace_id"] == key for job in visible):
+            if kind == "after":
+                if key not in visible:
+                    raise ValueError("This entry has already left history.")
+                # Terminal events are newest first, before any filters or pagination.
+                visible = visible[:visible.index(key)]
+            deleted.update(visible)
+        elif key in visible:
             deleted.add(key)
         else:
             raise ValueError("This entry has already left history.")
@@ -661,7 +667,12 @@ def panel(request: Request):
     masked = request.query_params.get("live") != "1"
     online, current, jobs, paths = live_data(request, view)
     queue = pager = control = None
-    revision = history_revision(jobs) if view == "history" and jobs and not masked else None
+    newer_counts = {}
+    revision = None
+    if view in ("history", "detail") and jobs and not masked:
+        trace_ids = [job["trace_id"] for job in jobs]
+        newer_counts = {trace: index for index, trace in enumerate(trace_ids)}
+        revision = history_revision(trace_ids)
     if view in ("overview", "queue"):
         queue, pager, control, current = queue_page(request, view, online, current)
     elif view == "history":
@@ -750,6 +761,7 @@ def panel(request: Request):
             "active_trace": active_trace,
             "inspecting_live": inspecting_live,
             "history_revision": revision,
+            "newer_counts": newer_counts,
             "job": job,
             "rows": rows,
             "truncated": truncated,
@@ -890,9 +902,8 @@ def remove(data: Annotated[dict, Depends(queue_request)]):
             jobs = queue_selection(data.get("jobs", [data]))
             monitor.remove_queued(DASH / "queue.sqlite3", jobs)
             key = len(jobs)
-        elif kind in ("history", "all") and isinstance(key, str) and key:
-            paths = log_paths()
-            remove_history(paths, kind, key)
+        elif kind in ("history", "all", "after") and isinstance(key, str) and key:
+            remove_history(log_paths(), kind, key, data.get("revision"))
         else:
             raise HTTPException(400)
     except ValueError as exc:

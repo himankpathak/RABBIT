@@ -85,6 +85,10 @@ class RecoveryTests(unittest.TestCase):
             patch("rabbit.media.validate"),
         ):
             self.assertEqual(worker.scan(self.args, self.cfg, self.db, {}, queue), 0)
+            removed = self.out / "Shows/Café/Season 01/Part 1.MP4"
+            removed.unlink()
+            self.args.once = True
+            self.assertEqual(worker.scan(self.args, self.cfg, self.db, {}), 0)
         for folder in folders:
             self.assertEqual((self.out / folder / "Part 1.MP4").read_bytes(), folder.encode())
 

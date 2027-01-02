@@ -439,9 +439,9 @@ class DashboardTests(unittest.TestCase):
             with log.open("a") as stream:
                 print(json.dumps(row), file=stream)
 
-        def remove(kind, key):
+        def remove(kind, key, **extra):
             return self.client.post(
-                "/remove", headers={"X-Encoder-Mode": "live"}, json={"kind": kind, "id": key}
+                "/remove", headers={"X-Encoder-Mode": "live"}, json={"kind": kind, "id": key, **extra}
             ).status_code
 
         def revision():
@@ -449,6 +449,7 @@ class DashboardTests(unittest.TestCase):
             return re.search(r'data-remove="all" data-key="([^"]+)"', filtered)[1]
 
         self.enterContext(patch.dict(web.config["dashboard"], page_size=1))
+        append("earlier")
         append("old")
         append("failure", "failed")
         self.assertNotIn("data-remove=", self.panel("view=history"))
@@ -459,6 +460,16 @@ class DashboardTests(unittest.TestCase):
         append("new")
         self.assertEqual(remove("all", old_revision), 409)
         self.assertIn("new.mkv", self.panel("view=history&live=1"))
+        append("newest", "review")
+        self.assertEqual(remove("after", "failure", revision=old_revision), 409)
+        self.assertEqual(remove("after", "old", revision=revision()), 409)
+        self.assertEqual(
+            [job["trace_id"] for job in web.summaries([log])],
+            ["newest", "new", "failure", "earlier"],
+        )
+        self.assertEqual(remove("after", "failure", revision=revision()), 204)
+        self.assertEqual([job["trace_id"] for job in web.summaries([log])], ["failure", "earlier"])
+        self.assertIn("Finished newest", self.panel("view=logs&live=1"))
         self.assertEqual(remove("all", revision()), 204)
         self.assertIn("0 jobs", self.panel("view=history&live=1"))
         self.assertIn("Finished old", self.panel("view=logs&live=1"))

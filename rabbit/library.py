@@ -1,6 +1,7 @@
 """Browse mounted folders and queue explicit one-time imports."""
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -192,6 +193,15 @@ def default_profile(config, name):
     return config["watch"].get("folders", {}).get(folder, config["encode"]["profile"])
 
 
+def encoding_signature(config, profile, *, automatic):
+    encode = dict(config["encode"], profile=profile)
+    options = [encode, config["media"], config["profiles"][profile]]
+    detection = config.get("grain_detection", {})
+    if automatic and profile == "live" and detection.get("mode") == "auto":
+        options.extend([detection, config["profiles"]["grain"]])
+    return hashlib.sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()
+
+
 def plan(config, state, data):
     """Preview and commit share eligibility checks. A changed selection needs a new preview."""
     w = config["watch"]
@@ -242,11 +252,11 @@ def plan(config, state, data):
     profile = data.get("profile", "")
     if not isinstance(profile, str) or (profile and profile not in config["profiles"]):
         raise ValueError("Choose an available profile.")
-    counts = {"found": 0, "completed": 0, "queued": 0, "conflicts": 0, "empty": 0}
+    counts = {"found": 0, "queued": 0, "conflicts": 0, "empty": 0}
     candidates = []
     conflicts, existing = [], []
     with closing(sqlite3.connect((state / "jobs.sqlite3").as_uri() + "?mode=ro", uri=True)) as jobs:
-        completed = {key for (key,) in jobs.execute("SELECT id FROM jobs WHERE completed=1")}
+        completed = dict(jobs.execute("SELECT id, encoding_signature FROM jobs WHERE completed=1"))
         results = {
             path: (size, mtime) for path, size, mtime in jobs.execute("SELECT * FROM outputs")
         }
@@ -259,9 +269,6 @@ def plan(config, state, data):
             counts["empty"] += 1
             continue
         key = job_id(path, signature, library.output)
-        if key in completed:
-            counts["completed"] += 1
-            continue
         source = path.relative_to(library.root)
         relative = path.relative_to(folder) if layout == "mirror" else Path(path.name)
         dest = prefix / (
@@ -302,8 +309,19 @@ def plan(config, state, data):
                     raise ValueError(f"Output already exists: {base}/{existing[0]}. Preview again.")
                 raise ValueError("The folder or queue changed. Preview it again.")
             append_entries(db, ready, selected)
+    previous = []
+    same_settings = 0
+    for key, source, default, _, _, override in ready:
+        if key in completed:
+            previous.append(source)
+            automatic = not override and source.partition("/")[0] not in w.get("folders", {})
+            if completed[key] == encoding_signature(config, override or default, automatic=automatic):
+                same_settings += 1
     return {
         **counts,
+        "completed": len(previous),
+        "previous_paths": previous[:3],
+        "same_settings": same_settings,
         "base": base,
         "token": token,
         "count": len(ready),

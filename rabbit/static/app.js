@@ -126,6 +126,9 @@ function queueControls() {
     }
     action('Add back to queue…', () => retryJob(job))
     action('Delete from history…', () => confirmHistoryRemoval(job), true)
+    if (job.dataset.newer) {
+      action('Clear newer history…', () => confirmHistoryRemoval(job, 'after'), true)
+    }
   }
 
   function quickActions() {
@@ -459,15 +462,24 @@ function closeRemoval() {
   removal.close()
 }
 
-function confirmHistoryRemoval(target) {
-  const all = target.dataset.remove === 'all'
+function confirmHistoryRemoval(target, kind = target.dataset.remove || 'history') {
   const job = target.closest('[data-history]')
-  removing = all ? {kind:'all', id:target.dataset.key} : {kind:'history', id:job.dataset.history}
-  $('remove-title').textContent = all ? 'Clear all history?' : 'Delete from history?'
+  removing = {kind, id:job?.dataset.history || target.dataset.key}
   $('remove-file').textContent = job?.dataset.source || ''
-  $('remove-note').textContent = (all ? 'This removes every entry, including jobs outside the current filter. ' : '')
-    + 'Videos and worker logs stay intact. Completed videos will still be skipped on rescan.'
-  $('remove-confirm').textContent = all ? 'Clear history' : 'Delete entry'
+  let scope = ''
+  if (kind === 'after') {
+    const {newer, revision, finished} = job.dataset
+    removing.revision = revision
+    $('remove-title').textContent = `Clear ${newer} newer ${newer === '1' ? 'entry' : 'entries'}?`
+    scope = `Keep this job (${finished}) and all earlier jobs. Clear later entries across all pages and filters. `
+    $('remove-confirm').textContent = 'Clear newer history'
+  } else {
+    const all = kind === 'all'
+    $('remove-title').textContent = all ? 'Clear all history?' : 'Delete from history?'
+    if (all) scope = 'This removes every entry, including jobs outside the current filter. '
+    $('remove-confirm').textContent = all ? 'Clear history' : 'Delete entry'
+  }
+  $('remove-note').textContent = scope + 'Videos and worker logs stay intact.'
   removal.showModal()
 }
 
@@ -518,7 +530,7 @@ async function updateDashboard(url, data) {
       body:JSON.stringify(data)
     })
     const moving = url === '/queue/move'
-    const conflict = result.status === 409 && (moving || data.kind === 'queue')
+    const conflict = result.status === 409 && (moving || data.kind === 'queue' || data.kind === 'after')
     if (!result.ok && !conflict) throw new Error(result.status === 409 ? await result.text() : 'Unable to update the dashboard.')
     const message = conflict ? await result.text() : ''
     const page = moving && !conflict ? (await result.json()).page : $('page')?.value || 1
@@ -527,7 +539,8 @@ async function updateDashboard(url, data) {
     else if (data.kind === 'queue') queueOrder.forget(data.jobs)
     if (message) showToast(message)
     document.querySelector('.history')?.classList.remove('inspecting')
-    await load(view, view === 'queue' ? selectedJob : null, false, page)
+    const job = data.kind === 'after' ? data.id : view === 'queue' ? selectedJob : null
+    await load(view, job, false, page)
     if (moving && !conflict) queueOrder.showMoved(data)
   } catch (error) {
     if (requestId === generation) $('notice').textContent = error.message
@@ -849,6 +862,7 @@ function showFolder(path, data) {
   const info = pickerKind === 'input' ? data.videos + (data.videos === 1 ? ' video · ' : ' videos · ') : ''
   $('folder-info').textContent = info + data.folders.length + (data.folders.length === 1 ? ' subfolder' : ' subfolders')
   pickerPath = path
+  if (pickerKind === 'input') save('lastInputFolder', path)
   $('use-folder').disabled = pickerKind === 'input' && !path
   if ($('use-folder').disabled) $('folder-info').textContent = 'Open a subfolder to select it.'
 }
@@ -887,7 +901,7 @@ for (const button of document.querySelectorAll('[data-browse]')) {
     const input = pickerKind === 'input'
     $('picker-title').textContent = input ? 'Choose a folder or files' : 'Choose output folder'
     if ($('picker-roots')) $('picker-roots').hidden = input
-    const full = folderPath(pickerKind) || (input ? '/library' : defaultOutput)
+    const full = folderPath(pickerKind) || (input ? '/library/' + preference('lastInputFolder', '') : defaultOutput)
     const [mount, ...parts] = full.slice(1).split('/')
     picker.showModal()
     openMount('/' + mount, parts.join('/'))
@@ -931,25 +945,37 @@ function showPlan(data) {
     : data.bytes >= 1e6 ? (data.bytes / 1e6).toFixed(1) + ' MB'
     : data.bytes >= 1000 ? (data.bytes / 1000).toFixed(1) + ' KB' : data.bytes + ' B'
   line(data.count + ' ready of ' + data.found + ' found · ' + size)
-  if (data.queued || data.completed || data.empty)
-    line(data.queued + ' already queued · ' + data.completed + ' completed · ' + data.empty + ' empty')
-  if (data.existing) {
+  if (data.queued || data.empty)
+    line(data.queued + ' already queued · ' + data.empty + ' empty')
+  const notice = (message, count, paths) => {
     const warning = document.createElement('div')
     warning.className = 'collision'
     warning.setAttribute('role', 'alert')
-    warning.textContent = (data.existing === 1 ? '1 output file already exists.' : data.existing + ' output files already exist.')
-      + ' RABBIT will skip these files and won’t overwrite them.'
-    for (const path of data.existing_paths) {
+    warning.textContent = message
+    for (const path of paths) {
       const file = document.createElement('div')
-      file.textContent = data.base + '/' + path
+      file.textContent = path
       warning.append(file)
     }
-    if (data.existing > data.existing_paths.length) {
+    if (count > paths.length) {
       const more = document.createElement('div')
-      more.textContent = '… and ' + (data.existing - data.existing_paths.length) + ' more'
+      more.textContent = '… and ' + (count - paths.length) + ' more'
       warning.append(more)
     }
     summary.append(warning)
+  }
+  if (data.completed) {
+    const files = data.completed === 1 ? '1 file' : data.completed + ' files'
+    const message = data.same_settings === data.completed
+      ? files + ' previously encoded with these settings.'
+      : files + ' processed before.' + (data.same_settings ? ' Same settings for ' + data.same_settings + '.' : '')
+    notice(message + ' You can queue ' + (data.completed === 1 ? 'it' : 'them') + ' again.',
+      data.completed, data.previous_paths)
+  }
+  if (data.existing) {
+    const message = data.existing === 1 ? '1 output file already exists.' : data.existing + ' output files already exist.'
+    notice(message + ' RABBIT will skip these files and won’t overwrite them.',
+      data.existing, data.existing_paths.map(path => data.base + '/' + path))
   }
   const other = data.conflicts - data.existing
   if (other) {
@@ -980,8 +1006,10 @@ async function scanFolder(action) {
     const result = await libraryRequest(data, controller.signal)
     if (controller !== importing) return
     summary.replaceChildren()
-    if (action === 'preview') showPlan(result)
-    else {
+    if (action === 'preview') {
+      save('lastInputFolder', data.folder)
+      showPlan(result)
+    } else {
       closeImport()
       navigate('queue')
     }

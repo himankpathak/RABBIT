@@ -2,6 +2,10 @@
 {% macro history_attrs(item) -%}
   data-history="{{ item.trace_id }}"
   {% if not masked %}
+    {% if newer_counts[item.trace_id] %}
+      data-newer="{{ newer_counts[item.trace_id] }}" data-revision="{{ history_revision }}"
+      data-finished="{{ item.timestamp|localtime }}"
+    {% endif %}
     data-source="{{ item.source|media_path }}"
     data-requeue="{{ item.destination|media_path if item.destination else '' }}"
     data-profile="{{ item.profile if item.route == 'queue' else '' }}"
